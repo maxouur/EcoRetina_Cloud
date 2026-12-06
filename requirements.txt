@@ -12,7 +12,10 @@ pandas>=2.0.0
 statsmodels>=0.14.0
 scikit-learn>=1.3.0
 xgboost>=2.0.0
-numba>=0.59.0
+# numba/llvmlite fixés : les versions plus récentes de llvmlite
+# n'ont plus de wheel macOS Intel (x86_64)
+numba==0.61.2
+llvmlite==0.44.0
 
 # --- Visualisation & Carbon Tracking ---
 matplotlib>=3.8.0

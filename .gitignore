@@ -1,0 +1,19 @@
+# Environnement virtuel
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# NiceGUI (stockage local de session)
+.nicegui/
+
+# CodeCarbon
+emissions.csv
+.codecarbon.config
+
+# macOS / IDE
+.DS_Store
+.vscode/
+.idea/
