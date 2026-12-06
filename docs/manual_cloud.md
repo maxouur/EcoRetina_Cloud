@@ -29,7 +29,7 @@ The **≡** icon in the upper-left corner opens the navigation panel:
 
 ### Header buttons
 
-- **↩ Undo / ↪ Redo** – revert or restore the last modifications of the dataset (outlier filters). The last **3** states are kept.
+- **↩ Undo / ↪ Redo** – revert or restore the last modifications of the dataset (outlier filters, actions performed by the AI Copilot). The last **3** states are kept.
 - **💾 Export Session** – downloads a `.json` file with the benchmark table and the metrics of every run.
 - **📂 Restore** – reloads a session file. Only the benchmark table is restored: models are not saved in the file, so **View Report** and **Predict** are not available for restored runs.
 - **🤖 AI Copilot** – opens the AI assistant panel on the right (see *AI Copilot*).
@@ -45,14 +45,14 @@ The **≡** icon in the upper-left corner opens the navigation panel:
 
 **Data preparation tips**
 
-- Explanatory variables must be numeric. Text columns should be converted into 0/1 dummies beforehand (for example in a spreadsheet); if selected as predictors, their values are treated as missing and set to 0.
+- Explanatory variables must be numeric. Text columns can be converted into 0/1 dummies by asking the AI Copilot (see *AI Copilot*) or beforehand in a spreadsheet; if a text column is selected as a predictor, its values are treated as missing and set to 0.
 - At estimation time, rows with a missing target (Y) are removed and missing values in the explanatory variables are replaced by **0**. Clean or impute missing values beforehand if 0 is not meaningful.
 
 ### 2. Sample split
 
 - **Train/Test Split** – the **Train Ratio** slider (50% to 100%, default 80%) sets the share of observations used for estimation. The remaining observations form the test sample used for out-of-sample evaluation. The split is random but reproducible (fixed seed).
 - At **100%**, the test sample is the training sample itself: all metrics are in-sample.
-- **K-Fold Cross Validation** – *not yet active in the cloud version*: runs currently always use the train/test split.
+- **K-Fold Cross Validation** – set the **Number of Folds (K)** (default 5). The data are split into K folds; the model is estimated K times, each time leaving one fold out and predicting it. The *Test* metrics then become **cross-validated metrics** computed on these out-of-fold predictions, which use every observation once as test data. The final model (coefficients, report, predictions in Tab 4) is estimated on the full sample. Cross-validation multiplies the computation time by about K+1: avoid it with EcoRETINA on large datasets.
 
 ### 3. Visualize Dataset & Statistics
 
@@ -91,6 +91,8 @@ For **EcoRETINA**, the two lists play different roles: power and non-linear tran
 ### 3. Run
 
 Click **► Run Model Pipeline**. The status line shows the progress; when the run is finished it is named `Run_HHMMSS` (time of execution) and added to the benchmark table of Tab 3.
+
+**Stop** abandons the run in progress: the interface is released immediately and the results are discarded. Long steps (cross-validation folds, bootstrap of penalized models) are interrupted at once; a single model estimation already started finishes in the background without affecting your session.
 
 ### 4. Hyperparameters
 
@@ -146,7 +148,7 @@ Each run adds one row:
 
 | Column | Meaning |
 |---|---|
-| Run ID, Algorithm | Run identifier and model |
+| Run ID, Algorithm | Run identifier and model (with *K-fold CV* when cross-validation was used) |
 | R² Train, MAPE Train | In-sample fit |
 | R² Test, RMSE Test, MAPE Test | Out-of-sample accuracy (test sample) |
 | Carbon (kgCO2eq) | Emissions of the estimation, measured with CodeCarbon |
@@ -166,7 +168,7 @@ A large gap between R² Train and R² Test signals **overfitting**.
 
 ### 1. Statistical Report
 
-- **Header** – run, dependent variable, number of training and test observations.
+- **Header** – run, dependent variable, number of observations and validation method (train/test split with its ratio, or K-fold cross-validation). With cross-validation, the *TEST* line is labelled *CV*.
 - **Performance metrics** – R², adjusted R², RMSE and MAPE on the training and test samples; F-statistic; Shapiro-Wilk test on the test residuals; CO2 emissions.
 - **Estimated parameters** (OLS, Lasso, Ridge, ElasticNet, EcoRETINA) – for each variable: coefficient, standard error, t-statistic, p-value and significance stars (\*\*\* p < 0.01, \*\* p < 0.05, \* p < 0.1).
 - **Feature importance** (XGBoost, Random Forest, Neural Network) – these models have no coefficients; the report ranks the variables by importance instead.
@@ -211,7 +213,7 @@ Below the charts, the table of parameters (or importances) can be browsed page b
 | Column | Content |
 |---|---|
 | Run_ID, Model, Target | Run identification |
-| Sample | Train or Test |
+| Sample | Train (in-sample), Test, or CV_OutOfFold (out-of-fold predictions, with K-fold cross-validation) |
 | Row_Index | Row number in the imported dataset (first data row = 0), to merge residuals back with the original data |
 | Actual, Predicted | Observed and predicted values |
 | Residual | Actual − Predicted |
@@ -264,11 +266,13 @@ The key is kept only in the memory of your session and is sent only to the chose
 
 ### What you can ask
 
-- Interpret a run: paste or describe its metrics (R², RMSE, MAPE, Shapiro-Wilk p-value, emissions) and ask for a diagnosis of overfitting and residuals.
+- **Interpret the last run**: ask "Analyze my last run". The Copilot automatically receives its model, target, validation method and metrics (R², RMSE, MAPE, Shapiro-Wilk p-value, emissions) and diagnoses overfitting and residuals.
 - Get help with the workbench ("how do I compare two models?").
 - Discuss the specification: choice of variables, transformations, regularization, interpretation of coefficients and elasticities.
 
-The Copilot answers in text only: it does not read your dataset nor modify it, so give it the figures it needs in your question.
+- **Modify the dataset**: ask explicitly, for example "drop the column ID", "remove the rows with missing values" or "encode the column city into dummies". The Copilot performs the action and reports it under its answer (✔ executed, or ⚠ not executed with the reason). Encoding creates k − 1 dummies, the first category being the reference; it is limited to 50 categories. Every action can be reverted with **↩ Undo**.
+
+With each question, the Copilot receives the **list of columns** of your dataset (names and types) and the **metrics of the last run** — never the data values themselves.
 
 ## Credits & References
 

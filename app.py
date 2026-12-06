@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import io
 import base64
 import html
+import threading
 
 from nicegui import background_tasks, ui, run, app
 from codecarbon import EmissionsTracker
@@ -210,8 +211,9 @@ def _safe_filename(text):
 def build_residuals_dataframe(run_id, run_data):
     """Résidus Train + Test d'un run, avec l'index de ligne du dataset d'origine."""
     frames = []
+    test_label = 'CV_OutOfFold' if (run_data.get('validation') or {}).get('type') == 'kfold' else 'Test'
     for sample, y_key, p_key, i_key in [('Train', 'y_train', 'y_train_pred', 'idx_train'),
-                                        ('Test', 'y_test', 'y_test_pred', 'idx_test')]:
+                                        (test_label, 'y_test', 'y_test_pred', 'idx_test')]:
         y_true = np.asarray(run_data.get(y_key, []), dtype=np.float64)
         y_pred = np.asarray(run_data.get(p_key, []), dtype=np.float64)
         if len(y_true) == 0 or len(y_true) != len(y_pred):
@@ -294,7 +296,14 @@ def show_summary_dialog(run_id, state):
     lines.append(LINE_SEP)
     lines.append(f" Run ID             : {run_id}")
     lines.append(f" Dependent variable : {target_name}")
-    lines.append(f" Observations       : {len(run_data.get('y_train', []))} train / {len(run_data.get('y_test', []))} test")
+    validation = run_data.get('validation') or {'type': 'split'}
+    is_cv = validation.get('type') == 'kfold'
+    if is_cv:
+        lines.append(f" Observations       : {len(run_data.get('y_train', []))} (model estimated on the full sample)")
+        lines.append(f" Validation         : {validation['k']}-fold cross-validation (TEST/CV = out-of-fold predictions)")
+    else:
+        lines.append(f" Observations       : {len(run_data.get('y_train', []))} train / {len(run_data.get('y_test', []))} test")
+        lines.append(f" Validation         : train/test split ({validation.get('ratio', 0.8) * 100:.0f}% train)")
     lines.append("")
     lines.append(f"{'PERFORMANCE METRICS':^{W}}")
     lines.append(SUB_SEP)
@@ -303,7 +312,7 @@ def show_summary_dialog(run_id, state):
         f"RMSE: {metrics.get('rmse_tr', 0):>10.4f} | MAPE: {metrics.get('mape_tr', 0):>6.2f}%"
     )
     lines.append(
-        f" TEST  | R²: {metrics.get('r2_te', 0):>7.4f} | Adj R²: {metrics.get('adj_r2_te', 0):>7.4f} | "
+        f" {'CV' if is_cv else 'TEST':<5} | R²: {metrics.get('r2_te', 0):>7.4f} | Adj R²: {metrics.get('adj_r2_te', 0):>7.4f} | "
         f"RMSE: {metrics.get('rmse_te', 0):>10.4f} | MAPE: {metrics.get('mape_te', 0):>6.2f}%"
     )
     if f_stat:
@@ -553,6 +562,8 @@ class EcoRetinaChatAgent:
             "[CMD_DROP_NA] -> Drops all rows with missing values.\n"
             "[CMD_ENCODE:column_name] -> One-Hot Encodes the categorical column.\n"
             "Example response: 'I have deleted the ID column as requested. [CMD_DROP_COL:ID]'\n\n"
+            "Only use these tags when the user explicitly asks for the modification, and only with column names listed in the WORKBENCH CONTEXT.\n"
+            "Each user message starts with a [WORKBENCH CONTEXT ...] block describing the dataset columns and the last run: use it, never ask the user to paste it.\n\n"
             "TONE: Professional, pedagogical, highly structured. Answer in English.\n"
             "CRITICAL FORMATTING RULE: DO NOT use any Markdown or LaTeX formatting (no asterisks, no underscores, no bold). "
             "Output strictly plain text. Use ALL CAPS for emphasis and simple hyphens (-) for lists."
@@ -697,7 +708,7 @@ def _as_named(values, names):
     return {str(n): float(v) for n, v in zip(names, arr)}
 
 
-def build_parameter_table(algo, model, feature_names, raw_features, X_train, y_train, X_test, y_test, y_train_pred, fit_intercept):
+def build_parameter_table(algo, model, feature_names, raw_features, X_train, y_train, X_test, y_test, y_train_pred, fit_intercept, check_cancel=None):
     """
     Renvoie (param_table, f_stat).
     param_table = {'kind': 'coef' | 'importance' | 'none', 'rows': [...], 'note': str}
@@ -742,6 +753,8 @@ def build_parameter_table(algo, model, feature_names, raw_features, X_train, y_t
         rng = np.random.default_rng(42)
         boot_coefs, boot_inters = [], []
         for _ in range(N_BOOTSTRAP_PENALIZED):
+            if check_cancel is not None:
+                check_cancel()
             idx = rng.integers(0, n, n)
             m_b = clone(model).fit(X_train[idx], y_train[idx])
             boot_coefs.append(np.asarray(m_b.coef_, dtype=np.float64).flatten())
@@ -798,78 +811,43 @@ def build_parameter_table(algo, model, feature_names, raw_features, X_train, y_t
     return {'kind': 'none', 'rows': [], 'note': 'No parameter information available for this model.'}, None
 
 
-def execute_ml_math_core(df_input, algo, target, features, args):
-    import gc
-    tracker = None
-    emissions = np.nan
-    t_start = time.perf_counter()
-    try:
-        tracker = EmissionsTracker(
-            tracking_mode='process',
-            save_to_file=False,
-            log_level='error'
-        )
-        tracker.start()
-    except Exception as e:
-        print(f"[CODECARBON WARNING] Tracker start skipped: {e}")
-    
-    # 1. Sélection numérique stricte en float32
-    df_subset = df_input[[target] + list(features)].apply(pd.to_numeric, errors='coerce')
-    df_clean = df_subset.dropna(subset=[target]).fillna(0)
-    del df_subset
+class RunCancelled(Exception):
+    """Levée quand l'utilisateur clique sur Stop pendant un run."""
 
-    # Garde-fou Cloud : max 4000 lignes pour EcoRETINA
-    if algo == 'EcoRETINA' and len(df_clean) > 4000:
-        df_clean = df_clean.sample(n=4000, random_state=42)
 
-    y = np.ascontiguousarray(df_clean[target].values, dtype=np.float32)
-    X_encoded = np.ascontiguousarray(df_clean[features].values, dtype=np.float32)
-    row_index = np.asarray(df_clean.index)  # Index des lignes du dataset d'origine (pour l'export des résidus)
-    del df_clean
-    gc.collect()
+def _truthy(v):
+    return str(v).lower() in ['true', '1']
 
-    split_ratio = float(args.get('split_ratio', 0.8))
-    if split_ratio >= 1.0:
-        X_train, X_test, y_train, y_test = X_encoded, X_encoded, y, y
-        idx_train, idx_test = row_index, row_index
-    else:
-        X_train, X_test, y_train, y_test, idx_train, idx_test = train_test_split(
-            X_encoded, y, row_index, train_size=split_ratio, random_state=42
-        )
-    del X_encoded
-    gc.collect()
 
-    model = None
+def fit_model(algo, X_train, y_train, features, args, fit_intercept_bool):
+    """
+    Estime un modèle sur (X_train, y_train).
+    Renvoie (model, feature_names_final, predict_fn) où predict_fn(X) prend une matrice de features brutes.
+    """
     feature_names_final = list(features)
-    fit_intercept_bool = True if str(args.get('fit_intercept', 'True')).lower() in ['true', '1'] else False
 
     # --- 1. OLS ---
     if algo == 'OLS':
         if fit_intercept_bool:
-            X_train_fit = sm.add_constant(X_train, has_constant='add')
-            X_test_fit = sm.add_constant(X_test, has_constant='add')
+            X_fit = sm.add_constant(X_train, has_constant='add')
             feature_names_final = ['const'] + list(features)
         else:
-            X_train_fit, X_test_fit = X_train, X_test
-        
-        sm_res = sm.OLS(y_train, X_train_fit).fit(cov_type=args.get('eco_cov_type', 'nonrobust'))
+            X_fit = X_train
+        sm_res = sm.OLS(y_train, X_fit).fit(cov_type=args.get('eco_cov_type', 'nonrobust'))
         model = OLSWrapper(sm_res)
-        y_train_pred = sm_res.predict(X_train_fit)
-        y_test_pred = sm_res.predict(X_test_fit)
-        del X_train_fit, X_test_fit
+
+        def predict_fn(X):
+            return sm_res.predict(sm.add_constant(X, has_constant='add') if fit_intercept_bool else X)
+        return model, feature_names_final, predict_fn
 
     # --- 2. PENALIZED (Lasso, Ridge, ElasticNet) ---
-    elif algo in ['Lasso', 'Ridge', 'ElasticNet']:
+    if algo in ['Lasso', 'Ridge', 'ElasticNet']:
         if algo == 'Lasso':
             model = Lasso(alpha=float(args['alpha']), fit_intercept=fit_intercept_bool, max_iter=int(args['max_iter']), tol=float(args['tol']))
         elif algo == 'Ridge':
             model = Ridge(alpha=float(args['alpha']), fit_intercept=fit_intercept_bool, max_iter=int(args['max_iter']), tol=float(args['tol']), solver=args.get('ridge_solver', 'auto'))
         else:
             model = ElasticNet(alpha=float(args['alpha']), l1_ratio=float(args['en_l1_ratio']), fit_intercept=fit_intercept_bool, max_iter=int(args['max_iter']), tol=float(args['tol']))
-        
-        model.fit(X_train, y_train)
-        y_train_pred = model.predict(X_train)
-        y_test_pred = model.predict(X_test)
 
     # --- 3. XGBOOST ---
     elif algo == 'XGBoost':
@@ -885,9 +863,6 @@ def execute_ml_math_core(df_input, algo, target, features, args):
             n_jobs=1,
             random_state=42
         )
-        model.fit(X_train, y_train)
-        y_train_pred = model.predict(X_train)
-        y_test_pred = model.predict(X_test)
 
     # --- 4. RANDOM FOREST ---
     elif algo == 'Random Forest':
@@ -903,9 +878,6 @@ def execute_ml_math_core(df_input, algo, target, features, args):
             n_jobs=1,
             random_state=42
         )
-        model.fit(X_train, y_train)
-        y_train_pred = model.predict(X_train)
-        y_test_pred = model.predict(X_test)
 
     # --- 5. NEURAL NETWORK ---
     elif algo == 'Neural Network':
@@ -919,70 +891,143 @@ def execute_ml_math_core(df_input, algo, target, features, args):
             max_iter=int(args.get("nn_iter", 200)),
             random_state=42
         )
-        model.fit(X_train, y_train)
-        y_train_pred = model.predict(X_train)
-        y_test_pred = model.predict(X_test)
 
     # --- 6. EcoRETINA ---
     elif algo == 'EcoRETINA':
         if not ECO_RETINA_AVAILABLE:
             raise ImportError("EcoRETINA V3 non disponible")
-    
+
         raw_params = str(args.get('eco_params', '[-1.0, 0.0, 1.0]')).strip('[]')
         eco_params_list = [float(x.strip()) for x in raw_params.split(',') if x.strip()]
-    
-        cont_names = list(args.get('cont_names', []))
-        dummy_names = list(args.get('dummy_names', []))
-        
-        cont_set = set(cont_names)
-        dummy_set = set(dummy_names)
-        
+
+        cont_set = set(args.get('cont_names', []))
+        dummy_set = set(args.get('dummy_names', []))
         con_cols_indices = [int(i) for i, f in enumerate(features) if f in cont_set]
         dummy_cols_indices = [int(i) for i, f in enumerate(features) if f in dummy_set]
-        
         if not con_cols_indices and not dummy_cols_indices:
             con_cols_indices = list(range(len(features)))
             dummy_cols_indices = []
-    
-        cross_dummy_bool = True if str(args.get('eco_cross_dummy', 'False')).lower() in ['true', '1'] else False
-        add_log_bool = True if str(args.get('eco_add_log', 'False')).lower() in ['true', '1'] else False
-        add_relu_bool = True if str(args.get('eco_add_relu', 'False')).lower() in ['true', '1'] else False
-    
+
         model = EcoRETINA()
         model.fit(
-            y=y_train, 
-            X=X_train, 
+            y=y_train,
+            X=X_train,
             con_cols_indices=con_cols_indices,
             dummy_cols_indices=dummy_cols_indices,
-            col_names=features, 
+            col_names=features,
             params=eco_params_list,
-            loss=args.get('eco_loss', 'mse'), 
-            grid=float(args.get('eco_grid', 0.005)), 
-            reg_type=args.get('eco_reg_type', 'linear'), 
-            cross_dummy=cross_dummy_bool,
+            loss=args.get('eco_loss', 'mse'),
+            grid=float(args.get('eco_grid', 0.005)),
+            reg_type=args.get('eco_reg_type', 'linear'),
+            cross_dummy=_truthy(args.get('eco_cross_dummy', 'False')),
             max_r2=float(args.get('eco_max_r2', 0.99)),
             max_instances=int(args.get('eco_max_instances', 10000)),
             max_reg=int(args.get('eco_max_reg', 30)),
             chunk_size=int(args.get('eco_chunk_size', 50)),
             model_step=int(args.get('eco_model_step', 1)),
-            seed=int(args.get('eco_seed', 8)), 
+            seed=int(args.get('eco_seed', 8)),
             cov_type=args.get('eco_cov_type', 'nonrobust'),
             handle_zeros=args.get('eco_handle_zeros', 'prevent_division'),
             epsilon=args.get('eco_epsilon', 'auto'),
-            add_log=add_log_bool,
-            add_relu=add_relu_bool
+            add_log=_truthy(args.get('eco_add_log', 'False')),
+            add_relu=_truthy(args.get('eco_add_relu', 'False'))
         )
-        y_train_pred = model.predict(X_train)
-        y_test_pred = model.predict(X_test)
-
         if hasattr(model, 'sm_model') and hasattr(model.sm_model, 'params'):
             feature_names_final = list(model.sm_model.params.index)
         elif hasattr(model, 'feature_names_'):
             feature_names_final = list(model.feature_names_)
         elif hasattr(model, 'selected_features_'):
             feature_names_final = list(model.selected_features_)
+        return model, feature_names_final, model.predict
 
-    gc.collect()
+    else:
+        raise ValueError(f"Unknown algorithm: {algo}")
+
+    model.fit(X_train, y_train)
+    return model, feature_names_final, model.predict
+
+
+def execute_ml_math_core(df_input, algo, target, features, args):
+    import gc
+    cancel_event = args.get('_cancel')
+
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise RunCancelled()
+
+    tracker = None
+    emissions = np.nan
+    t_start = time.perf_counter()
+    try:
+        tracker = EmissionsTracker(
+            tracking_mode='process',
+            save_to_file=False,
+            log_level='error'
+        )
+        tracker.start()
+    except Exception as e:
+        print(f"[CODECARBON WARNING] Tracker start skipped: {e}")
+
+    try:
+        # 1. Sélection numérique stricte en float32
+        df_subset = df_input[[target] + list(features)].apply(pd.to_numeric, errors='coerce')
+        df_clean = df_subset.dropna(subset=[target]).fillna(0)
+        del df_subset
+
+        # Garde-fou Cloud : max 4000 lignes pour EcoRETINA
+        if algo == 'EcoRETINA' and len(df_clean) > 4000:
+            df_clean = df_clean.sample(n=4000, random_state=42)
+
+        y = np.ascontiguousarray(df_clean[target].values, dtype=np.float32)
+        X_encoded = np.ascontiguousarray(df_clean[features].values, dtype=np.float32)
+        row_index = np.asarray(df_clean.index)  # Index des lignes du dataset d'origine (pour l'export des résidus)
+        del df_clean
+        gc.collect()
+
+        fit_intercept_bool = _truthy(args.get('fit_intercept', 'True'))
+        use_kfold = str(args.get('split_strategy', 'Train/Test Split')).startswith('K-Fold')
+
+        if use_kfold:
+            # Validation croisée : le modèle final est estimé sur tout l'échantillon ;
+            # les métriques "test" portent sur les prédictions hors-échantillon (out-of-fold) des K folds.
+            k = int(args.get('k_folds', 5))
+            k = max(2, min(k, len(y)))
+            X_train, y_train, idx_train = X_encoded, y, row_index
+            X_test, y_test, idx_test = X_encoded, y, row_index
+            y_test_pred = np.empty(len(y), dtype=np.float64)
+            for fold, (tr, te) in enumerate(KFold(n_splits=k, shuffle=True, random_state=42).split(X_encoded)):
+                check_cancel()
+                _, _, pred_fold = fit_model(algo, X_encoded[tr], y[tr], features, args, fit_intercept_bool)
+                y_test_pred[te] = np.asarray(pred_fold(X_encoded[te]), dtype=np.float64).flatten()
+                gc.collect()
+            validation = {'type': 'kfold', 'k': k}
+        else:
+            split_ratio = float(args.get('split_ratio', 0.8))
+            if split_ratio >= 1.0:
+                X_train, X_test, y_train, y_test = X_encoded, X_encoded, y, y
+                idx_train, idx_test = row_index, row_index
+            else:
+                X_train, X_test, y_train, y_test, idx_train, idx_test = train_test_split(
+                    X_encoded, y, row_index, train_size=split_ratio, random_state=42
+                )
+            validation = {'type': 'split', 'ratio': split_ratio}
+        del X_encoded
+        gc.collect()
+
+        check_cancel()
+        model, feature_names_final, predict_fn = fit_model(algo, X_train, y_train, features, args, fit_intercept_bool)
+        y_train_pred = np.asarray(predict_fn(X_train), dtype=np.float64).flatten()
+        if not use_kfold:
+            y_test_pred = np.asarray(predict_fn(X_test), dtype=np.float64).flatten()
+        check_cancel()
+        gc.collect()
+    except BaseException:
+        if tracker is not None:
+            try:
+                tracker.stop()
+            except Exception:
+                pass
+        raise
 
     t_end = time.perf_counter()
     duration_s = max(t_end - t_start, 0.001)
@@ -1029,8 +1074,11 @@ def execute_ml_math_core(df_input, algo, target, features, args):
     try:
         param_table, f_stat = build_parameter_table(
             algo, model, feature_names_final, list(features),
-            X_train, y_train, X_test, y_test, np.asarray(y_train_pred, dtype=np.float64), fit_intercept_bool
+            X_train, y_train, X_test, y_test, np.asarray(y_train_pred, dtype=np.float64), fit_intercept_bool,
+            check_cancel=check_cancel
         )
+    except RunCancelled:
+        raise
     except Exception as ex:
         print(f"[PARAMS WARNING] Parameter table skipped: {ex}")
         traceback.print_exc()
@@ -1044,6 +1092,7 @@ def execute_ml_math_core(df_input, algo, target, features, args):
         'feature_names': feature_names_final,
         'param_table': param_table,
         'f_stat': f_stat,
+        'validation': validation,
         'X_test': X_test,  # Indispensable pour les élasticités
         'y_train': np.asarray(y_train, dtype=np.float64).tolist(),
         'y_train_pred': np.asarray(y_train_pred, dtype=np.float64).tolist(),
@@ -1172,6 +1221,8 @@ def main_page():
                         "algo": algo,
                         "target_col": target,
                         'split_ratio': float(state.split_slider.value) / 100.0,
+                        'split_strategy': state.split_strategy,
+                        'k_folds': int(state.kfold_input.value or 5),
                         'cont_names': [c for c in chosen_cont if c != target],
                         'dummy_names': [d for d in chosen_dummy if d != target],
                         'eco_loss': str(getattr(state, 'eco_loss', type('obj', (), {'value': "mse"})).value),
@@ -1224,7 +1275,28 @@ def main_page():
                     flat_selected_features = cont_features + dummy_features
         
                     loop = asyncio.get_event_loop()
-                    res = await loop.run_in_executor(None, execute_ml_math_core, state.df, algo, target, flat_selected_features, config_args)
+                    cancel_event = threading.Event()
+                    config_args['_cancel'] = cancel_event
+                    state.stop_requested = asyncio.Event()
+                    state.current_cancel_event = cancel_event
+
+                    calc_future = loop.run_in_executor(None, execute_ml_math_core, state.df, algo, target, flat_selected_features, config_args)
+                    # Évite un avertissement "exception never retrieved" si le run est abandonné
+                    calc_future.add_done_callback(lambda f: f.cancelled() or f.exception())
+                    stop_waiter = asyncio.ensure_future(state.stop_requested.wait())
+                    done, _ = await asyncio.wait({calc_future, stop_waiter}, return_when=asyncio.FIRST_COMPLETED)
+
+                    if stop_waiter in done:
+                        cancel_event.set()
+                        state.algo_status_lbl.text = f"Run stopped by user ({algo})."
+                        state.log(f"Run stopped by user ({algo}). Results discarded.")
+                        return
+                    stop_waiter.cancel()
+                    try:
+                        res = calc_future.result()
+                    except RunCancelled:
+                        state.algo_status_lbl.text = f"Run stopped by user ({algo})."
+                        return
                 
                     run_id = f"Run_{time.strftime('%H%M%S')}"
                     state.run_history[run_id] = res
@@ -1244,7 +1316,7 @@ def main_page():
 
                     state.compare_table_ui.add_rows([{
                         'run': run_id, 
-                        'algo': algo,
+                        'algo': algo if res['validation']['type'] != 'kfold' else f"{algo} ({res['validation']['k']}-fold CV)",
                         'r2_tr': f"{res['metrics']['r2_tr']:.4f}", 
                         'mape_tr': f"{res['metrics']['mape_tr']:.2f}%",
                         'r2_te': f"{res['metrics']['r2_te']:.4f}", 
@@ -1267,6 +1339,12 @@ def main_page():
                     gc.collect()
                     state.btn_run.enable()
                     state.btn_stop.disable()
+
+    def request_stop():
+        stop_evt = getattr(state, 'stop_requested', None)
+        if stop_evt is not None and not stop_evt.is_set():
+            stop_evt.set()
+            ui.notify('Stopping the run…', type='warning')
 
     # --- MÉTHODES UI LOCALES (SCOPÉES SUR state) ---
     def sync_all_comboboxes():
@@ -1877,8 +1955,18 @@ def main_page():
             state.chat_input.value = ''
             
             loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, run_ai_task, msg, ai_bubble)
-            
+            agent = state.ai_agent
+            n_before = len(agent.history)
+            await loop.run_in_executor(None, run_ai_task, build_ai_context() + msg, ai_bubble)
+
+            # Exécution des commandes [CMD_...] renvoyées par l'IA
+            if len(agent.history) > n_before and agent.history[-1].get('role') == 'assistant':
+                reply = agent.history[-1]['content']
+                clean_reply, executed = apply_ai_commands(reply)
+                if executed or clean_reply != reply:
+                    ai_bubble.text = clean_reply + ("\n\n" + "\n".join(executed) if executed else "")
+                    ai_bubble.update()
+
             state.chat_input.enable()
             state.chat_send_btn.enable()
             chat_container.scroll_to(percent=1.0)
@@ -1889,6 +1977,84 @@ def main_page():
             state.chat_send_btn = ui.button('Send', on_click=submit_chat).classes('bg-emerald-600 rounded-xl font-bold px-4')
             
         state.chat_input.on('keydown.enter', submit_chat)
+
+        def build_ai_context():
+            """Contexte invisible joint à chaque question : colonnes du dataset et dernier run."""
+            parts = []
+            if state.df is not None:
+                cols = [f"{c} ({'numeric' if pd.api.types.is_numeric_dtype(state.df[c]) else 'text'})" for c in state.df.columns[:80]]
+                more = f" ... (+{len(state.df.columns) - 80} more)" if len(state.df.columns) > 80 else ""
+                parts.append(f"Dataset: {len(state.df)} rows. Columns: {', '.join(cols)}{more}.")
+            else:
+                parts.append("No dataset loaded yet.")
+            if state.run_history:
+                r_id = list(state.run_history.keys())[-1]
+                r = state.run_history[r_id]
+                m = r.get('metrics', {})
+                val = r.get('validation') or {}
+                val_txt = f"{val.get('k')}-fold CV" if val.get('type') == 'kfold' else "train/test split"
+                parts.append(
+                    f"Last run {r_id}: {r.get('model_name')} on target {r.get('target_col')} ({val_txt}); "
+                    f"R2 train {m.get('r2_tr', float('nan')):.4f}, R2 test {m.get('r2_te', float('nan')):.4f}, "
+                    f"RMSE test {m.get('rmse_te', float('nan')):.4f}, MAPE test {m.get('mape_te', float('nan')):.2f}%, "
+                    f"Shapiro-Wilk p {m.get('norm_p_val', float('nan')):.4f}, emissions {m.get('emissions', 0):.2e} kgCO2eq."
+                )
+            return "[WORKBENCH CONTEXT - " + " ".join(parts) + "]\n\nUser question: "
+
+        def _match_column(name):
+            name = str(name).strip().strip('\'"')
+            if state.df is None:
+                return None
+            if name in state.df.columns:
+                return name
+            lower = {str(c).lower(): c for c in state.df.columns}
+            return lower.get(name.lower())
+
+        def apply_ai_commands(reply):
+            """Exécute les balises [CMD_DROP_COL:x], [CMD_DROP_NA], [CMD_ENCODE:x] et renvoie (texte nettoyé, compte rendu)."""
+            pattern = re.compile(r'\[CMD_(DROP_COL|DROP_NA|ENCODE)(?::([^\]]*))?\]')
+            commands = pattern.findall(reply)
+            clean = pattern.sub('', reply).strip()
+            report = []
+            if not commands:
+                return clean, report
+            if state.df is None:
+                return clean, ["⚠ No dataset loaded: the requested action was not executed."]
+            changed = False
+            for cmd, arg in commands:
+                try:
+                    if cmd == 'DROP_NA':
+                        n0 = len(state.df)
+                        state.save_state("AI: drop rows with missing values")
+                        state.df = state.df.dropna()
+                        report.append(f"✔ Executed: dropped {n0 - len(state.df)} row(s) with missing values.")
+                        changed = True
+                        continue
+                    col = _match_column(arg)
+                    if col is None:
+                        report.append(f"⚠ Not executed: column '{arg}' not found.")
+                        continue
+                    if cmd == 'DROP_COL':
+                        state.save_state(f"AI: drop column {col}")
+                        state.df = state.df.drop(columns=[col])
+                        report.append(f"✔ Executed: column '{col}' dropped.")
+                    else:  # ENCODE
+                        n_levels = state.df[col].nunique(dropna=True)
+                        if n_levels > 50:
+                            report.append(f"⚠ Not executed: '{col}' has {n_levels} categories (limit 50).")
+                            continue
+                        state.save_state(f"AI: encode {col}")
+                        dummies = pd.get_dummies(state.df[col], prefix=col, drop_first=True, dtype=np.float32)
+                        state.df = pd.concat([state.df.drop(columns=[col]), dummies], axis=1)
+                        report.append(f"✔ Executed: '{col}' encoded into {dummies.shape[1]} dummy variable(s) (first category = reference).")
+                    changed = True
+                except Exception as ex:
+                    report.append(f"⚠ {cmd} failed: {ex}")
+            if changed:
+                state.log("AI Copilot modified the dataset: " + " ".join(r for r in report if r.startswith('✔')))
+                sync_all_comboboxes()
+                report.append("(Use ↩ Undo to revert.)")
+            return clean, report
 
         def run_ai_task(msg, ui_element):
             asyncio.run(state.ai_agent.ask(msg, ui_element))
@@ -1986,7 +2152,7 @@ def main_page():
                             
                             state.btn_stop = ui.button(
                                 'Stop', 
-                                on_click=lambda: ui.notify('Aborting calculations...', type='warning')
+                                on_click=request_stop
                             ).classes('bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white rounded-xl font-bold px-4 transition-all')
                             
                             state.btn_stop.disable()
