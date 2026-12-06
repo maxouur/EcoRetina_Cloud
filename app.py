@@ -15,6 +15,7 @@ matplotlib.use('Agg')  # Anti-crash thread-safe backend
 import matplotlib.pyplot as plt
 import io
 import base64
+import html
 
 from nicegui import background_tasks, ui, run, app
 from codecarbon import EmissionsTracker
@@ -48,8 +49,6 @@ def generate_summary_plots_base64(run_data):
         
         metrics = run_data['metrics']
         model_name = run_data['model_name']
-        data_rows = run_data.get('data_rows', [])
-        elasticity_data = run_data.get('elasticity_data', [])
 
         # Échantillonnage si trop de points pour ne pas saturer la RAM de Render
         n_pts = len(y_test)
@@ -89,27 +88,39 @@ def generate_summary_plots_base64(run_data):
                      transform=axes[1].transAxes, color='white', fontsize=8, ha='right', va='top', 
                      bbox=dict(facecolor='#0f172a', alpha=0.8, edgecolor='none'))
 
-        # 3. Top Features / Elasticities
-        plot_data = [d for d in data_rows if d.get("Variable") != "const"]
-        val_key = "Importance" if (len(plot_data) > 0 and "Importance" in plot_data[0]) else "Coefficient" if len(plot_data) > 0 else None
-            
+        # 3. Paramètres : t-statistiques (modèles linéaires) ou importances (arbres, réseau de neurones)
+        param_table = run_data.get('param_table') or {}
+        p_rows = [r for r in param_table.get('rows', []) if r.get('Variable') not in ('const', 'Intercept')]
+        kind = param_table.get('kind')
+
+        def _short(name):
+            name = str(name)
+            return (name[:22] + '..') if len(name) > 24 else name
+
+        val_key, title, ref_lines = None, None, []
+        if kind == 'coef' and p_rows:
+            if any(np.isfinite(r.get('T-Stat', np.nan)) for r in p_rows):
+                p_rows = [r for r in p_rows if np.isfinite(r.get('T-Stat', np.nan))]
+                val_key, title, ref_lines = 'T-Stat', 'Top 10 t-statistics', [-1.96, 1.96]
+            else:
+                val_key, title = 'Coefficient', 'Top 10 coefficients'
+        elif kind == 'importance' and p_rows:
+            val_key, title = 'Importance', 'Top 10 feature importances'
+
         if val_key:
-            top_feats = sorted(plot_data, key=lambda x: abs(x.get(val_key, 0)), reverse=True)[:10]
-            y_labels = [(d["Variable"][:14] + "..") if len(d["Variable"]) > 14 else d["Variable"] for d in top_feats][::-1]
-            x_vals = [d[val_key] for d in top_feats][::-1]
+            top_feats = sorted(p_rows, key=lambda r: abs(r.get(val_key, 0.0)), reverse=True)[:10][::-1]
+            y_labels = [_short(r['Variable']) for r in top_feats]
+            x_vals = [float(r[val_key]) for r in top_feats]
             colors = ['#22c55e' if v >= 0 else '#ef4444' for v in x_vals]
             axes[2].barh(y_labels, x_vals, color=colors)
-            axes[2].set_title(f"Top 10 ({model_name})", color='white', fontsize=10, fontweight='bold')
-            axes[2].tick_params(colors='white', labelsize=8)
-            axes[2].set_facecolor('#1e293b')
-        elif model_name == 'EcoRETINA' and len(elasticity_data) > 0:
-            top_elast = sorted(elasticity_data, key=lambda x: abs(x.get("Elasticity", 0)), reverse=True)[:10]
-            y_labels = [(d["Variable"][:14] + "..") if len(d["Variable"]) > 14 else d["Variable"] for d in top_elast][::-1]
-            e_vals = [d["Elasticity"] for d in top_elast][::-1]
-            colors = ['#22c55e' if v >= 0 else '#ef4444' for v in e_vals]
-            axes[2].barh(y_labels, e_vals, color=colors)
-            axes[2].axvline(x=0, color='white', linestyle=':', alpha=0.6)
-            axes[2].set_title('Top 10 Elasticities (%)', color='white', fontsize=10, fontweight='bold')
+            axes[2].axvline(x=0, color='white', linestyle='-', alpha=0.4, linewidth=0.8)
+            for x_ref in ref_lines:
+                axes[2].axvline(x=x_ref, color='#facc15', linestyle=':', alpha=0.8, linewidth=1)
+            if ref_lines:
+                axes[2].text(0.98, 0.02, '±1.96 (5%)', transform=axes[2].transAxes, color='#facc15',
+                             fontsize=7, ha='right', va='bottom')
+            axes[2].set_title(title, color='white', fontsize=10, fontweight='bold')
+            axes[2].set_xlabel(val_key, color='white', fontsize=9)
             axes[2].tick_params(colors='white', labelsize=8)
             axes[2].set_facecolor('#1e293b')
         else:
@@ -192,6 +203,71 @@ async def handle_table_row_click(event, state):
         else:
             ui.notify(f"Run {clean_id} not found in history.", type='warning')
 
+def _safe_filename(text):
+    return re.sub(r'[^A-Za-z0-9_.-]+', '_', str(text)).strip('_') or 'run'
+
+
+def build_residuals_dataframe(run_id, run_data):
+    """Résidus Train + Test d'un run, avec l'index de ligne du dataset d'origine."""
+    frames = []
+    for sample, y_key, p_key, i_key in [('Train', 'y_train', 'y_train_pred', 'idx_train'),
+                                        ('Test', 'y_test', 'y_test_pred', 'idx_test')]:
+        y_true = np.asarray(run_data.get(y_key, []), dtype=np.float64)
+        y_pred = np.asarray(run_data.get(p_key, []), dtype=np.float64)
+        if len(y_true) == 0 or len(y_true) != len(y_pred):
+            continue
+        idx = run_data.get(i_key) or list(range(len(y_true)))
+        frames.append(pd.DataFrame({
+            'Run_ID': run_id,
+            'Model': run_data.get('model_name', ''),
+            'Target': run_data.get('target_col', ''),
+            'Sample': sample,
+            'Row_Index': idx,
+            'Actual': y_true,
+            'Predicted': y_pred,
+            'Residual': y_true - y_pred,
+        }))
+    if not frames:
+        return pd.DataFrame()
+    df = pd.concat(frames, ignore_index=True)
+    # Résidus standardisés calculés sur l'échantillon d'apprentissage
+    train_res = df.loc[df['Sample'] == 'Train', 'Residual']
+    sd = float(train_res.std(ddof=1)) if len(train_res) > 1 else float(df['Residual'].std(ddof=1))
+    df['Std_Residual'] = df['Residual'] / sd if sd and np.isfinite(sd) and sd > 0 else np.nan
+    return df
+
+
+def residuals_filename(run_id, run_data):
+    return (f"Residuals_{_safe_filename(run_id)}_{_safe_filename(run_data.get('model_name', 'model'))}"
+            f"_{_safe_filename(run_data.get('target_col', 'target'))}.csv")
+
+
+def download_run_residuals(run_id, run_data):
+    df = build_residuals_dataframe(run_id, run_data)
+    if df.empty:
+        return ui.notify("No residuals stored for this run (runs restored from a session backup have no data).", type='warning')
+    ui.download(df.to_csv(index=False, float_format='%.6g').encode('utf-8'), residuals_filename(run_id, run_data))
+    ui.notify(f"Residuals exported: {residuals_filename(run_id, run_data)}", type='positive')
+
+
+def _fmt_num(v, fmt):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 'N/A'
+    return format(v, fmt) if np.isfinite(v) else 'N/A'
+
+
+def _signif_stars(p):
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return ''
+    if not np.isfinite(p):
+        return ''
+    return '***' if p < 0.01 else '**' if p < 0.05 else '*' if p < 0.1 else ''
+
+
 def show_summary_dialog(run_id, state):
     run_data = state.run_history.get(run_id)
     if not run_data:
@@ -199,111 +275,115 @@ def show_summary_dialog(run_id, state):
 
     model = run_data.get("model")
     model_name = run_data.get("model_name", "Unknown")
+    target_name = run_data.get("target_col") or state.target_var or 'Y'
     feature_names = run_data.get("feature_names", [])
     metrics = run_data.get("metrics", {})
-    y_test = run_data.get("y_test", [])
+    param_table = run_data.get("param_table") or {'kind': 'none', 'rows': [], 'note': ''}
+    p_kind = param_table.get('kind')
+    p_rows = param_table.get('rows', [])
+    f_stat = run_data.get("f_stat")
 
-    summary_lines = []
-    LINE_SEP = "=" * 78
-    SUB_SEP = "-" * 78
+    W = 86
+    LINE_SEP = "=" * W
+    SUB_SEP = "-" * W
+    lines = []
 
-    # 1. Performance Metrics
-    summary_lines.append(LINE_SEP)
-    summary_lines.append(f"{'PIPELINE PERFORMANCE METRICS':^78}")
-    summary_lines.append(LINE_SEP)
-    summary_lines.append(
-        f" TRAIN | R²: {metrics.get('r2_tr', 0):>6.4f} | Adj R²: {metrics.get('adj_r2_tr', 0):>6.4f} | "
-        f"RMSE: {metrics.get('rmse_tr', 0):>7.3f} | MAPE: {metrics.get('mape_tr', 0):>5.2f}%"
+    # 1. En-tête et métriques de performance
+    lines.append(LINE_SEP)
+    lines.append(f"{'STATISTICAL REPORT - ' + model_name.upper():^{W}}")
+    lines.append(LINE_SEP)
+    lines.append(f" Run ID             : {run_id}")
+    lines.append(f" Dependent variable : {target_name}")
+    lines.append(f" Observations       : {len(run_data.get('y_train', []))} train / {len(run_data.get('y_test', []))} test")
+    lines.append("")
+    lines.append(f"{'PERFORMANCE METRICS':^{W}}")
+    lines.append(SUB_SEP)
+    lines.append(
+        f" TRAIN | R²: {metrics.get('r2_tr', 0):>7.4f} | Adj R²: {metrics.get('adj_r2_tr', 0):>7.4f} | "
+        f"RMSE: {metrics.get('rmse_tr', 0):>10.4f} | MAPE: {metrics.get('mape_tr', 0):>6.2f}%"
     )
-    summary_lines.append(
-        f" TEST  | R²: {metrics.get('r2_te', 0):>6.4f} | Adj R²: {metrics.get('adj_r2_te', 0):>6.4f} | "
-        f"RMSE: {metrics.get('rmse_te', 0):>7.3f} | MAPE: {metrics.get('mape_te', 0):>5.2f}%"
+    lines.append(
+        f" TEST  | R²: {metrics.get('r2_te', 0):>7.4f} | Adj R²: {metrics.get('adj_r2_te', 0):>7.4f} | "
+        f"RMSE: {metrics.get('rmse_te', 0):>10.4f} | MAPE: {metrics.get('mape_te', 0):>6.2f}%"
     )
-    
-    p_val_disp = metrics.get('norm_p_val', None)
-    try:
-        p_val_str = f"{float(p_val_disp):.6f}" if (p_val_disp is not None and not np.isnan(float(p_val_disp))) else "N/A"
-    except Exception:
-        p_val_str = "N/A"
-    summary_lines.append(f" Residuals Normality (Shapiro-Wilk) : P-Value = {p_val_str}")
-    summary_lines.append(f" Emissions (kgCO2eq)                 : {metrics.get('emissions', 0):.8f}\n")
+    if f_stat:
+        df_txt = f"df = ({f_stat['df_num']:.0f}, {f_stat['df_den']:.0f})" if f_stat.get('df_den') is not None else f"df = {f_stat['df_num']:.0f}"
+        lines.append(f" {f_stat['label']:<36}: {_fmt_num(f_stat['value'], '.4f')}  [{df_txt}]  Prob = {_fmt_num(f_stat['pvalue'], '.4g')}")
+    else:
+        lines.append(f" {'F-statistic':<36}: not applicable (non-parametric model)")
+    lines.append(f" {'Residuals normality (Shapiro-Wilk)':<36}: P-Value = {_fmt_num(metrics.get('norm_p_val'), '.6f')}")
+    lines.append(f" {'Emissions (kgCO2eq)':<36}: {metrics.get('emissions', 0):.8f}")
+    lines.append("")
 
-    # 2. Features & Coefficients / Importances
-    summary_lines.append(LINE_SEP)
-    summary_lines.append(f"{'MODEL PARAMETERS & FEATURES':^78}")
-    summary_lines.append(LINE_SEP)
+    # 2. Paramètres estimés
+    lines.append(LINE_SEP)
+    lines.append(f"{'ESTIMATED PARAMETERS':^{W}}" if p_kind == 'coef' else f"{'FEATURE IMPORTANCE':^{W}}")
+    lines.append(LINE_SEP)
+    if p_kind == 'coef':
+        lines.append(f" {'Variable':<30} {'Coefficient':>13} {'Std.Err':>12} {'t-Stat':>9} {'P>|t|':>9}")
+        lines.append(SUB_SEP)
+        for r in p_rows:
+            lines.append(
+                f" {str(r['Variable'])[:30]:<30} {_fmt_num(r['Coefficient'], '13.4f'):>13} {_fmt_num(r['Std.Err'], '12.4f'):>12} "
+                f"{_fmt_num(r['T-Stat'], '9.3f'):>9} {_fmt_num(r['P-Value'], '9.4f'):>9} {_signif_stars(r['P-Value'])}"
+            )
+        lines.append(SUB_SEP)
+        lines.append(" Significance: *** p<0.01, ** p<0.05, * p<0.1")
+    elif p_kind == 'importance':
+        has_std = any('Std' in r for r in p_rows)
+        lines.append(f" {'Variable':<40} {'Importance':>14}" + (f" {'Std':>12}" if has_std else ""))
+        lines.append(SUB_SEP)
+        for r in sorted(p_rows, key=lambda r: -abs(r['Importance'])):
+            lines.append(f" {str(r['Variable'])[:40]:<40} {_fmt_num(r['Importance'], '14.4f'):>14}"
+                         + (f" {_fmt_num(r.get('Std'), '12.4f'):>12}" if has_std else ""))
+    if param_table.get('note'):
+        lines.append(f" Note: {param_table['note']}")
+    lines.append("")
 
-    coef_map = {}
-    try:
-        if hasattr(model, 'sm_model') and model.sm_model is not None:
-            sm_res = model.sm_model
-            coef_map = dict(sm_res.params)
-            tstat_map = dict(getattr(sm_res, 'tvalues', {}))
-            pval_map = dict(getattr(sm_res, 'pvalues', {}))
-            summary_lines.append(f" {'Variable':<32} | {'Coefficient':>14} | {'T-Stat':>12} | {'P-Value':>12}")
-            summary_lines.append(SUB_SEP)
-            for feat in feature_names:
-                c_val = float(coef_map.get(feat, 0.0))
-                t_val = tstat_map.get(feat, None)
-                p_val = pval_map.get(feat, None)
-                t_str = f"{float(t_val):>12.3f}" if (t_val is not None and not np.isnan(float(t_val))) else f"{'N/A':>12}"
-                p_str = f"{float(p_val):>12.4f}" if (p_val is not None and not np.isnan(float(p_val))) else f"{'N/A':>12}"
-                summary_lines.append(f" {str(feat)[:32]:<32} | {c_val:>14.4f} | {t_str} | {p_str}")
+    # 3. Sortie statsmodels complète (OLS, EcoRETINA), comme dans Eco-RETINA desktop
+    sm_res = getattr(model, 'sm_model', None)
+    if sm_res is not None:
+        try:
+            params = getattr(sm_res, 'params', None)
+            if isinstance(params, pd.Series):
+                sm_txt = sm_res.summary(yname=str(target_name)).as_text()
+            else:
+                sm_txt = sm_res.summary(yname=str(target_name), xname=[str(f) for f in feature_names]).as_text()
+            lines.append(LINE_SEP)
+            lines.append(f"{'FULL ESTIMATION OUTPUT (statsmodels)':^{W}}")
+            lines.append(sm_txt)
+        except Exception as ex:
+            lines.append(f" [statsmodels summary unavailable: {ex}]")
 
-        elif hasattr(model, 'coef_'):
-            coef_arr = np.array(model.coef_).flatten()
-            for fn, c in zip(feature_names, coef_arr):
-                coef_map[fn] = c
-            summary_lines.append(f" {'Variable':<40} | {'Coefficient':>25}")
-            summary_lines.append(SUB_SEP)
-            for fn in feature_names:
-                summary_lines.append(f" {str(fn)[:40]:<40} | {float(coef_map.get(fn, 0.0)):>25.4f}")
+    full_report_text = "\n".join(lines)
 
-        elif hasattr(model, 'feature_importances_'):
-            imps = np.array(model.feature_importances_).flatten()
-            summary_lines.append(f" {'Variable':<40} | {'Importance':>25}")
-            summary_lines.append(SUB_SEP)
-            for fn, imp in zip(feature_names, imps):
-                summary_lines.append(f" {str(fn)[:40]:<40} | {float(imp):>25.4f}")
-        else:
-            summary_lines.append(" Model parameters are stored in non-standard tabular format.")
-    except Exception as ex:
-        summary_lines.append(f" [Coefficients extraction: {ex}]")
+    # 4. Formule
+    if p_kind == 'coef' and p_rows:
+        eq = f"{target_name} =\n"
+        for i, r in enumerate(p_rows):
+            c = float(r['Coefficient'])
+            if not np.isfinite(c) or abs(c) <= 1e-12:
+                continue
+            is_const = r['Variable'] in ('const', 'Intercept')
+            term = f"{abs(c):.4f}" if is_const else f"{abs(c):.4f} * ({r['Variable']})"
+            sign = "-" if c < 0 else ("+" if i > 0 else " ")
+            eq += f"    {sign} {term}\n"
+        reg_type = getattr(model, 'sm_model', None)
+        if model_name == 'EcoRETINA' and reg_type is not None and not isinstance(reg_type, sm.regression.linear_model.RegressionResultsWrapper):
+            eq += "\n  (Logit/Probit: linear index; the probability is obtained through the link function.)"
+        n_zero = sum(1 for r in p_rows if np.isfinite(r['Coefficient']) and abs(r['Coefficient']) <= 1e-12)
+        if n_zero:
+            eq += f"\n  ({n_zero} coefficient(s) shrunk exactly to zero are omitted.)"
+    else:
+        nature = {'XGBoost': 'an ensemble of gradient-boosted decision trees',
+                  'Random Forest': 'an ensemble of decision trees',
+                  'Neural Network': 'a multi-layer neural network'}.get(model_name, 'a non-parametric model')
+        eq = (f"Visual formula: not applicable for {model_name}.\n\n"
+              f"{model_name} is {nature}: its prediction cannot be written as a closed-form equation.\n"
+              "See the Statistical Report and Graphical Analysis tabs for feature importances.")
 
-    summary_lines.append("\n")
-
-    # 3. Formule mathématique robuste pour OLS et modèles linéaires
-    eq = f"{state.target_var or 'Y'} = \n"
-    
-    # Récupération propre de l'intercept
-    intercept_val = None
-    if hasattr(model, 'intercept_'):
-        inter_arr = np.array(model.intercept_).flatten()
-        if len(inter_arr) > 0:
-            intercept_val = float(inter_arr[0])
-    elif hasattr(model, 'sm_model') and hasattr(model.sm_model, 'params'):
-        if 'const' in model.sm_model.params:
-            intercept_val = float(model.sm_model.params['const'])
-        elif 'Intercept' in model.sm_model.params:
-            intercept_val = float(model.sm_model.params['Intercept'])
-
-    if intercept_val is not None:
-        eq += f"    {intercept_val:.4f}\n"
-
-    # Récupération propre des coefficients pour chaque variable
-    for feat in feature_names:
-        c = float(coef_map.get(feat, 0.0))
-        if abs(c) > 1e-9:
-            sign = "+" if c >= 0 else "-"
-            eq += f"    {sign} {abs(c):.4f} * ({feat})\n"
-
-    if eq.strip() == f"{state.target_var or 'Y'} =":
-        eq += "    [Non-linear or tree-based structure: no direct closed-form linear equation]"
-
-    full_report_text = "\n".join(summary_lines)
-
-    # 4. Interface Quasar / NiceGUI stable
-    with ui.dialog() as dialog, ui.card().classes('w-11/12 max-w-4xl bg-slate-900 border border-slate-700 text-slate-100 p-4 rounded-2xl'):
+    # 5. Interface
+    with ui.dialog() as dialog, ui.card().classes('w-11/12 max-w-5xl bg-slate-900 border border-slate-700 text-slate-100 p-4 rounded-2xl'):
         with ui.row().classes('w-full justify-between items-center pb-2 border-b border-slate-800'):
             ui.label(f"Detailed Analysis - {run_id} ({model_name})").classes('text-base font-bold text-emerald-400')
             ui.button(icon='close', on_click=dialog.close).props('flat round dense').classes('text-slate-400 hover:text-white')
@@ -314,40 +394,41 @@ def show_summary_dialog(run_id, state):
             t_diag = ui.tab('Graphical Analysis')
 
         with ui.tab_panels(tabs, value=t_rep).classes('w-full bg-slate-950 p-4 rounded-xl mt-2 max-h-[65vh] overflow-y-auto'):
-            
-            # Onglet 1 : Rapport texte (balise pre directe)
             with ui.tab_panel(t_rep):
-                ui.html(f"<pre style='margin:0; font-family: monospace; font-size: 11px; color: #6ee7b7; white-space: pre-wrap; word-break: break-all; line-height: 1.4;'>{full_report_text}</pre>")
+                ui.html(f"<pre style='margin:0; font-family: monospace; font-size: 11px; color: #6ee7b7; white-space: pre; overflow-x: auto; line-height: 1.4;'>{html.escape(full_report_text)}</pre>")
 
-            # Onglet 2 : Formule
             with ui.tab_panel(t_form):
-                ui.html(f"<pre style='margin:0; font-family: monospace; font-size: 12px; color: #67e8f9; white-space: pre-wrap; line-height: 1.4;'>{eq}</pre>")
+                ui.html(f"<pre style='margin:0; font-family: monospace; font-size: 12px; color: #67e8f9; white-space: pre-wrap; line-height: 1.4;'>{html.escape(eq)}</pre>")
 
-            # Onglet 3 : Graphiques + Tableau des Features
             with ui.tab_panel(t_diag):
                 b64_img = generate_summary_plots_base64(run_data)
                 if b64_img:
-                    ui.image(f'data:image/png;base64,{b64_img}').classes('w-full max-w-3xl mx-auto rounded-lg shadow-xl mb-4')
-                
-                # Tableau récapitulatif des variables demandé par Teo
-                if coef_map:
-                    ui.label('Model Estimated Parameters & Statistics').classes('text-sm font-bold text-slate-300 mt-2 mb-1')
-                    summary_table_data = []
-                    for fn in feature_names:
-                        c_val = float(coef_map.get(fn, 0.0))
-                        t_val = tstat_map.get(fn, None) if 'tstat_map' in locals() else None
-                        p_val = pval_map.get(fn, None) if 'pval_map' in locals() else None
-                        row = {'Variable': str(fn), 'Coefficient': f"{c_val:.4f}"}
-                        if t_val is not None:
-                            row['T-Stat'] = f"{float(t_val):.3f}"
-                        if p_val is not None:
-                            row['P-Value'] = f"{float(p_val):.4f}"
-                        summary_table_data.append(row)
+                    ui.image(f'data:image/png;base64,{b64_img}').classes('w-full mx-auto rounded-lg shadow-xl mb-4')
 
-                    col_defs = [{'name': k, 'label': k, 'field': k, 'align': 'center'} for k in summary_table_data[0].keys()]
-                    ui.table(columns=col_defs, rows=summary_table_data, pagination={'rowsPerPage': 10}).props('dense flat bordered dark').classes('w-full bg-slate-900 text-xs')
+                if p_rows:
+                    if p_kind == 'coef':
+                        ui.label('Estimated Parameters & t-Statistics').classes('text-sm font-bold text-slate-300 mt-2 mb-1')
+                        table_rows = [{
+                            'Variable': str(r['Variable']),
+                            'Coefficient': _fmt_num(r['Coefficient'], '.4f'),
+                            'Std.Err': _fmt_num(r['Std.Err'], '.4f'),
+                            'T-Stat': _fmt_num(r['T-Stat'], '.3f'),
+                            'P-Value': _fmt_num(r['P-Value'], '.4f') + ' ' + _signif_stars(r['P-Value']),
+                        } for r in p_rows]
+                    else:
+                        ui.label('Feature Importance').classes('text-sm font-bold text-slate-300 mt-2 mb-1')
+                        table_rows = [{'Variable': str(r['Variable']), 'Importance': _fmt_num(r['Importance'], '.4f'),
+                                       **({'Std': _fmt_num(r['Std'], '.4f')} if 'Std' in r else {})}
+                                      for r in sorted(p_rows, key=lambda r: -abs(r['Importance']))]
+                    col_defs = [{'name': k, 'label': k, 'field': k, 'align': 'center'} for k in table_rows[0].keys()]
+                    ui.table(columns=col_defs, rows=table_rows, pagination={'rowsPerPage': 10}).props('dense flat bordered dark').classes('w-full bg-slate-900 text-xs')
+                    if param_table.get('note'):
+                        ui.label(param_table['note']).classes('text-[11px] text-slate-400 italic mt-1')
 
-        ui.button('Close', on_click=dialog.close).classes('bg-slate-800 rounded-xl self-end mt-3')
+        with ui.row().classes('w-full justify-end gap-2 mt-3'):
+            ui.button('Download Residuals (CSV)', icon='download',
+                      on_click=lambda: download_run_residuals(run_id, run_data)).classes('bg-indigo-600 rounded-xl')
+            ui.button('Close', on_click=dialog.close).classes('bg-slate-800 rounded-xl')
 
     dialog.open()
 
@@ -578,6 +659,120 @@ def _parse_csv_bytes(raw_bytes):
     df.columns = [str(c).strip() for c in df.columns]
     return df
 
+N_BOOTSTRAP_PENALIZED = 100  # Réplications bootstrap pour les écarts-types de Lasso / Ridge / ElasticNet
+
+
+def _as_named(values, names):
+    """Convertit params/bse/tvalues statsmodels (Series ou ndarray) en dict {nom: float}."""
+    if values is None:
+        return {}
+    if isinstance(values, pd.Series):
+        return {str(k): float(v) for k, v in values.items()}
+    arr = np.asarray(values, dtype=np.float64).flatten()
+    return {str(n): float(v) for n, v in zip(names, arr)}
+
+
+def build_parameter_table(algo, model, feature_names, raw_features, X_train, y_train, X_test, y_test, y_train_pred, fit_intercept):
+    """
+    Renvoie (param_table, f_stat).
+    param_table = {'kind': 'coef' | 'importance' | 'none', 'rows': [...], 'note': str}
+      - kind 'coef'       : rows = {Variable, Coefficient, Std.Err, T-Stat, P-Value}
+      - kind 'importance' : rows = {Variable, Importance, (Std)}
+    f_stat = {'label', 'value', 'pvalue', 'df_num', 'df_den'} ou None
+    """
+    n = len(y_train)
+
+    # --- Modèles statsmodels : OLS et EcoRETINA ---
+    sm_res = getattr(model, 'sm_model', None)
+    if sm_res is not None:
+        params = getattr(sm_res, 'params', None)
+        names = list(params.index) if isinstance(params, pd.Series) else list(feature_names)
+        coef = _as_named(params, names)
+        bse = _as_named(getattr(sm_res, 'bse', None), names)
+        tval = _as_named(getattr(sm_res, 'tvalues', None), names)
+        pval = _as_named(getattr(sm_res, 'pvalues', None), names)
+        rows = [{
+            'Variable': str(nm), 'Coefficient': coef.get(str(nm), np.nan), 'Std.Err': bse.get(str(nm), np.nan),
+            'T-Stat': tval.get(str(nm), np.nan), 'P-Value': pval.get(str(nm), np.nan)
+        } for nm in names]
+
+        f_stat = None
+        fvalue = getattr(sm_res, 'fvalue', None)
+        if fvalue is not None and np.isfinite(float(np.asarray(fvalue).squeeze())):
+            f_stat = {'label': 'F-statistic', 'value': float(np.asarray(fvalue).squeeze()),
+                      'pvalue': float(np.asarray(sm_res.f_pvalue).squeeze()),
+                      'df_num': float(sm_res.df_model), 'df_den': float(sm_res.df_resid)}
+        elif getattr(sm_res, 'llr', None) is not None:  # Logit / Probit
+            f_stat = {'label': 'LR chi2', 'value': float(sm_res.llr), 'pvalue': float(sm_res.llr_pvalue),
+                      'df_num': float(sm_res.df_model), 'df_den': None}
+        cov = getattr(sm_res, 'cov_type', 'nonrobust')
+        return {'kind': 'coef', 'rows': rows, 'note': f"Standard errors: analytical (covariance type: {cov})."}, f_stat
+
+    # --- Modèles pénalisés : écarts-types par bootstrap ---
+    if algo in ['Lasso', 'Ridge', 'ElasticNet']:
+        from sklearn.base import clone
+        coef_hat = np.asarray(model.coef_, dtype=np.float64).flatten()
+        inter_hat = float(np.asarray(model.intercept_).flatten()[0]) if fit_intercept else None
+
+        rng = np.random.default_rng(42)
+        boot_coefs, boot_inters = [], []
+        for _ in range(N_BOOTSTRAP_PENALIZED):
+            idx = rng.integers(0, n, n)
+            m_b = clone(model).fit(X_train[idx], y_train[idx])
+            boot_coefs.append(np.asarray(m_b.coef_, dtype=np.float64).flatten())
+            if fit_intercept:
+                boot_inters.append(float(np.asarray(m_b.intercept_).flatten()[0]))
+        se = np.std(np.vstack(boot_coefs), axis=0, ddof=1)
+
+        k = int(np.sum(np.abs(coef_hat) > 1e-12))
+        df_resid = max(n - k - (1 if fit_intercept else 0), 1)
+
+        def _t_p(c, s):
+            if not np.isfinite(s) or s <= 1e-15:
+                return np.nan, np.nan
+            t = c / s
+            return float(t), float(2 * stats.t.sf(abs(t), df_resid))
+
+        rows = []
+        if fit_intercept:
+            se_i = float(np.std(boot_inters, ddof=1))
+            t_i, p_i = _t_p(inter_hat, se_i)
+            rows.append({'Variable': 'const', 'Coefficient': inter_hat, 'Std.Err': se_i, 'T-Stat': t_i, 'P-Value': p_i})
+        for nm, c, s in zip(raw_features, coef_hat, se):
+            t, p = _t_p(float(c), float(s)) if abs(c) > 1e-12 else (np.nan, np.nan)
+            rows.append({'Variable': str(nm), 'Coefficient': float(c), 'Std.Err': float(s), 'T-Stat': t, 'P-Value': p})
+
+        f_stat = None
+        r2 = float(r2_score(y_train, y_train_pred))
+        if k > 0 and r2 < 1.0:
+            f_val = (r2 / k) / ((1.0 - r2) / df_resid)
+            f_stat = {'label': 'F-statistic (approx.)', 'value': float(f_val),
+                      'pvalue': float(stats.f.sf(f_val, k, df_resid)), 'df_num': float(k), 'df_den': float(df_resid)}
+        note = (f"Standard errors: non-parametric bootstrap ({N_BOOTSTRAP_PENALIZED} resamples of the training set). "
+                "For penalized estimators, t-statistics are indicative only (shrinkage bias). "
+                "Coefficients shrunk exactly to zero have no t-statistic. "
+                "F-statistic computed from the training R² with the non-zero coefficients only.")
+        return {'kind': 'coef', 'rows': rows, 'note': note}, f_stat
+
+    # --- Arbres : importances natives ---
+    if hasattr(model, 'feature_importances_'):
+        imps = np.asarray(model.feature_importances_, dtype=np.float64).flatten()
+        rows = [{'Variable': str(nm), 'Importance': float(v)} for nm, v in zip(raw_features, imps)]
+        label = 'gain' if algo == 'XGBoost' else 'mean decrease in impurity'
+        return {'kind': 'importance', 'rows': rows, 'note': f"Feature importance ({label}), normalized to sum to 1."}, None
+
+    # --- Réseau de neurones : importance par permutation ---
+    if algo == 'Neural Network':
+        from sklearn.inspection import permutation_importance
+        pi = permutation_importance(model, X_test, y_test, n_repeats=5, random_state=42, scoring='r2')
+        rows = [{'Variable': str(nm), 'Importance': float(m), 'Std': float(s)}
+                for nm, m, s in zip(raw_features, pi.importances_mean, pi.importances_std)]
+        return {'kind': 'importance', 'rows': rows,
+                'note': "Permutation importance on the test set: mean drop in R² when the feature is shuffled (5 repeats)."}, None
+
+    return {'kind': 'none', 'rows': [], 'note': 'No parameter information available for this model.'}, None
+
+
 def execute_ml_math_core(df_input, algo, target, features, args):
     import gc
     tracker = None
@@ -604,15 +799,17 @@ def execute_ml_math_core(df_input, algo, target, features, args):
 
     y = np.ascontiguousarray(df_clean[target].values, dtype=np.float32)
     X_encoded = np.ascontiguousarray(df_clean[features].values, dtype=np.float32)
+    row_index = np.asarray(df_clean.index)  # Index des lignes du dataset d'origine (pour l'export des résidus)
     del df_clean
     gc.collect()
 
     split_ratio = float(args.get('split_ratio', 0.8))
     if split_ratio >= 1.0:
         X_train, X_test, y_train, y_test = X_encoded, X_encoded, y, y
+        idx_train, idx_test = row_index, row_index
     else:
-        X_train, X_test, y_train, y_test = train_test_split(
-            X_encoded, y, train_size=split_ratio, random_state=42
+        X_train, X_test, y_train, y_test, idx_train, idx_test = train_test_split(
+            X_encoded, y, row_index, train_size=split_ratio, random_state=42
         )
     del X_encoded
     gc.collect()
@@ -803,14 +1000,31 @@ def execute_ml_math_core(df_input, algo, target, features, args):
     except Exception:
         norm_p_val = float('nan')
 
+    # Tableau des paramètres estimés (coefficients + t-stats, ou importances) et statistique F
+    try:
+        param_table, f_stat = build_parameter_table(
+            algo, model, feature_names_final, list(features),
+            X_train, y_train, X_test, y_test, np.asarray(y_train_pred, dtype=np.float64), fit_intercept_bool
+        )
+    except Exception as ex:
+        print(f"[PARAMS WARNING] Parameter table skipped: {ex}")
+        traceback.print_exc()
+        param_table, f_stat = {'kind': 'none', 'rows': [], 'note': f"Parameter extraction failed: {ex}"}, None
+
     return {
-        'model': model, 
-        'model_name': algo, 
-        'target_col': target, 
-        'raw_features': features, 
+        'model': model,
+        'model_name': algo,
+        'target_col': target,
+        'raw_features': features,
         'feature_names': feature_names_final,
+        'param_table': param_table,
+        'f_stat': f_stat,
         'X_test': X_test,  # Indispensable pour les élasticités
-        'y_test': y_test.tolist() if hasattr(y_test, 'tolist') else y_test, 
+        'y_train': np.asarray(y_train, dtype=np.float64).tolist(),
+        'y_train_pred': np.asarray(y_train_pred, dtype=np.float64).tolist(),
+        'idx_train': [str(i) for i in idx_train],
+        'idx_test': [str(i) for i in idx_test],
+        'y_test': y_test.tolist() if hasattr(y_test, 'tolist') else y_test,
         'y_test_pred': y_test_pred.tolist() if hasattr(y_test_pred, 'tolist') else y_test_pred,
         'metrics': {
             'r2_tr': r2_tr,
@@ -889,6 +1103,10 @@ def main_page():
                 with ui.row().classes('items-center gap-2'):
                     ui.label('Jules Bernadac').classes('text-xs font-semibold text-slate-200')
                     ui.link('jules.bernadac@gmail.com', 'mailto:jules.bernadac@gmail.com').classes('text-xs text-emerald-400 hover:underline font-mono')
+
+                # Auteurs de l'Eco-RETINA original (rôle secondaire)
+                ui.label('Original Eco-RETINA authors:').classes('text-[10px] font-semibold text-slate-500 uppercase tracking-wider mt-1')
+                ui.label('Teodosio Pérez-Amaral · Javier Capilla').classes('text-xs text-slate-300')
 
     async def trigger_pipeline_execution():
                 try:
@@ -1391,6 +1609,17 @@ def main_page():
                 state.nn_lr = ui.number(label='Learning Rate', value=0.001, format='%.4f').classes('w-28 rounded-xl')
                 state.nn_iter = ui.number(label='Max Iterations', value=200).classes('w-28 rounded-xl')
 
+    def export_all_residuals():
+        """Un seul CSV (format long) avec les résidus Train/Test de tous les runs de la session."""
+        frames = [build_residuals_dataframe(r_id, r_data) for r_id, r_data in state.run_history.items()]
+        frames = [f for f in frames if not f.empty]
+        if not frames:
+            return ui.notify("No residuals available: run at least one model in this session.", type='warning')
+        df_all = pd.concat(frames, ignore_index=True)
+        fname = f"EcoRETINA_Residuals_AllRuns_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        ui.download(df_all.to_csv(index=False, float_format='%.6g').encode('utf-8'), fname)
+        ui.notify(f"Residuals of {len(frames)} run(s) exported: {fname}", type='positive')
+
     def export_comparison_matrix():
         if not state.compare_table_ui.rows: return ui.notify("No comparison data available", type='warning')
         output = io.StringIO()
@@ -1754,7 +1983,9 @@ def main_page():
 
                         with ui.row().classes('w-full justify-between mt-6'):
                             ui.button('Clear Table', on_click=lambda: state.compare_table_ui.rows.clear()).classes('bg-red-600/80 rounded-xl')
-                            ui.button('Export Comparison CSV', on_click=export_comparison_matrix).classes('bg-emerald-600 rounded-xl font-bold')
+                            with ui.row().classes('gap-2'):
+                                ui.button('Export All Residuals (CSV)', icon='download', on_click=export_all_residuals).classes('bg-indigo-600 rounded-xl font-bold')
+                                ui.button('Export Comparison CSV', on_click=export_comparison_matrix).classes('bg-emerald-600 rounded-xl font-bold')
                                 # STEP 4 : PREDICT
                 with ui.tab_panel('t_predict'):
                     with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
