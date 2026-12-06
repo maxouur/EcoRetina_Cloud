@@ -432,6 +432,31 @@ def show_summary_dialog(run_id, state):
 
     dialog.open()
 
+# ==========================
+# Manuel utilisateur (docs/manual_cloud.md, découpé en chapitres sur les titres "## ")
+# ==========================
+MANUAL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docs', 'manual_cloud.md')
+
+def load_manual_chapters(path=MANUAL_PATH):
+    try:
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+    except OSError as ex:
+        return [('Manual unavailable', f'The user manual could not be loaded ({ex}).')]
+    chapters, title, buf = [], None, []
+    for line in text.split('\n'):
+        if line.startswith('## '):
+            if title is not None:
+                chapters.append((title, '\n'.join(buf).strip()))
+            title, buf = line[3:].strip(), []
+        elif title is not None:
+            buf.append(line)
+    if title is not None:
+        chapters.append((title, '\n'.join(buf).strip()))
+    return chapters or [('Manual', text)]
+
+MANUAL_CHAPTERS = load_manual_chapters()
+
 @app.head('/')
 def read_head():
     return {"status": "ok"}
@@ -1080,6 +1105,16 @@ def main_page():
         .q-field__control { border-radius: 14px !important; }
         .q-tab { border-radius: 12px 12px 0 0 !important; margin: 0 4px; }
         .q-panel { border-radius: 20px !important; }
+        .manual-content h3 { font-size: 1.15rem; font-weight: 700; color: #6ee7b7; margin: 1.2rem 0 0.5rem; }
+        .manual-content p, .manual-content li { line-height: 1.6; }
+        .manual-content ul, .manual-content ol { padding-left: 1.4rem; margin: 0.4rem 0; }
+        .manual-content ul { list-style: disc; }
+        .manual-content ol { list-style: decimal; }
+        .manual-content strong { color: #e2e8f0; }
+        .manual-content code { background: #0f172a; color: #67e8f9; padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }
+        .manual-content table { border-collapse: collapse; margin: 0.6rem 0; font-size: 0.85rem; width: 100%; }
+        .manual-content th, .manual-content td { border: 1px solid #334155; padding: 5px 9px; text-align: left; vertical-align: top; }
+        .manual-content th { background: #1e293b; color: #6ee7b7; }
     </style>
     ''')
 
@@ -1136,6 +1171,7 @@ def main_page():
                     config_args = {
                         "algo": algo,
                         "target_col": target,
+                        'split_ratio': float(state.split_slider.value) / 100.0,
                         'cont_names': [c for c in chosen_cont if c != target],
                         'dummy_names': [d for d in chosen_dummy if d != target],
                         'eco_loss': str(getattr(state, 'eco_loss', type('obj', (), {'value': "mse"})).value),
@@ -1761,6 +1797,23 @@ def main_page():
         state.df_predict.to_csv(csv_buf, index=False)
         ui.download(csv_buf.getvalue().encode('utf-8'), 'EcoRETINA_Predictions_Output.csv')
 
+    def show_manual_chapter(idx, open_tab=False):
+        idx = max(0, min(int(idx), len(MANUAL_CHAPTERS) - 1))
+        state.manual_idx = idx
+        if open_tab:
+            main_tabs.set_value('tutorial')
+        if getattr(state, 'manual_view', None) is None:
+            return
+        title, body = MANUAL_CHAPTERS[idx]
+        state.manual_view.clear()
+        with state.manual_view:
+            ui.label(f"{idx + 1}. {title}").classes('text-2xl font-bold text-slate-100 mb-2')
+            ui.markdown(body).classes('w-full text-slate-300')
+        if state.manual_select.value != idx:
+            state.manual_select.value = idx
+        state.manual_prev_btn.set_enabled(idx > 0)
+        state.manual_next_btn.set_enabled(idx < len(MANUAL_CHAPTERS) - 1)
+
     # --- RENDU VISUEL ET PANNEAUX ---
     with ui.header().classes('bg-slate-900/80 backdrop-blur-md text-white items-center justify-between p-4 shadow-xl m-4 rounded-2xl border border-slate-800'):
         with ui.row().classes('items-center gap-4'):
@@ -1787,7 +1840,10 @@ def main_page():
         ui.label('Navigation').classes('text-sm uppercase tracking-wider font-bold p-2 text-slate-400 border-b border-slate-800 w-full mb-4')
         ui.button('Main Workspace', on_click=lambda: main_tabs.set_value('workspace')).classes('w-full justify-start rounded-xl mb-2 py-3 bg-slate-800/50 hover:bg-slate-800')
         ui.button('Activity Log', on_click=lambda: main_tabs.set_value('logs')).classes('w-full justify-start rounded-xl mb-2 py-3 bg-slate-800/50 hover:bg-slate-800')
-        ui.button('Tutorial & Docs', on_click=lambda: main_tabs.set_value('tutorial')).classes('w-full justify-start rounded-xl mb-2 py-3 bg-slate-800/50 hover:bg-slate-800')
+        ui.label('User Manual').classes('text-sm uppercase tracking-wider font-bold p-2 text-slate-400 border-b border-slate-800 w-full mt-4 mb-2')
+        for _idx, (_title, _) in enumerate(MANUAL_CHAPTERS):
+            ui.button(f"{_idx + 1}. {_title}", on_click=lambda _i=_idx: show_manual_chapter(_i, open_tab=True)) \
+                .props('flat no-caps align=left color=white').classes('w-full justify-start rounded-xl text-sm text-slate-300 hover:bg-slate-800 py-1')
 
     with ui.right_drawer(value=False).classes('bg-slate-900/90 backdrop-blur-md p-4 text-white rounded-l-3xl border-l border-slate-800') as right_drawer:
         ui.label('AI Assistant').classes('text-lg font-black text-emerald-400 mb-2')
@@ -2024,61 +2080,18 @@ def main_page():
                 state.logs_area.content = "<br>".join(state.logs)
 
         with ui.tab_panel('tutorial'):
-            with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl text-white overflow-y-auto max-h-[82vh]'):
-                ui.label('📚 Workbench Documentation & Econometric Guide').classes('text-xl font-bold text-emerald-400 mb-2')
-                
-                ui.markdown('''
-### 1. Data Ingestion & Physical Validation
-* **Dataset Import**: Upload your CSV file (comma, semicolon, or tab delimited). Continuous columns are parsed automatically into numerical formats.
-* **Sampling Strategy**:
-  * **Train/Test Split**: Standard ratio (e.g. 80/20) for empirical evaluation.
-  * **K-Fold Cross-Validation**: Useful for smaller datasets to prevent split bias.
-* **Outlier Handling**:
-  * **Winsorization**: Caps extreme leverage points at lower/upper percentiles without shrinking sample size (*N*).
-  * **Truncation**: Filters out invalid rows beyond empirical or physical thresholds.
-
----
-
-### 2. Algorithmic Suite & Hyperparameter Tuning
-* **EcoRETINA**:
-  * **Params Grid**: Exponents evaluated on continuous features (e.g. `[-1.0, 0.0, 1.0]`).
-  * **Cross Dummy**: Enables non-linear interactions between categorical indicators and continuous variables (`Dummy × X`).
-  * **Log & ReLU Transforms**: Uncovers diminishing marginal returns (`ln(X)`) and policy break thresholds (`ReLU(X)`).
-  * **Covariance Matrix**: Uses HC0 / HC1 / HC2 / HC3 robust standard errors to correct for heteroskedasticity.
-* **Linear Baselines (OLS, Lasso, Ridge, ElasticNet)**:
-  * Regularized benchmarks to test variable sparsity and parameter shrinkage.
-* **Tree-Based Ensembles (XGBoost, Random Forest)**:
-  * Flexible non-parametric estimators serving as the upper-bound predictive benchmark.
-* **Deep Learning (MLP Regressor)**:
-  * Multi-layer perceptron neural network with configurable hidden layers and non-linear activations.
-
----
-
-### 3. Empirical Diagnostics & Metric Interpretation
-* **Goodness-of-Fit (R² & Adjusted R²)**:
-  * Evaluates explained variance. Compare Train vs. Test R² to monitor overfitting (a gap smaller than 0.03 indicates high stability).
-* **Forecast Accuracy (RMSE & MAPE)**:
-  * RMSE measures prediction scale error in target units; MAPE measures median relative percentage deviation.
-* **Residual Normality (Shapiro-Wilk Test)**:
-  * Evaluates the distribution of out-of-sample residuals. A *p-value* > 0.05 validates the normality assumption.
-* **Carbon Telemetry (kgCO2eq)**:
-  * Tracks operational greenhouse gas footprint measured via CodeCarbon to evaluate computational efficiency.
-                ''')
-
-                # Encadré mathématique stylisé et propre pour les élasticités
-                ui.label('4. Econometric Elasticities & Marginal Effects').classes('text-md font-bold text-slate-200 mt-4 mb-2')
-                ui.html('''
-                <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-300 font-mono text-xs leading-relaxed">
-                    <p class="text-emerald-400 font-bold mb-2">Evaluated at the sample mean point (X̄, Ȳ) :</p>
-                    <div class="my-2 p-2 bg-slate-900 rounded border border-slate-800 text-cyan-300">
-                        • Marginal Effect = ∂Ŷ / ∂X<sub>j</sub><br>
-                        • Elasticity (%)  = (∂Ŷ / ∂X<sub>j</sub>) × (X̄<sub>j</sub> / Ȳ)
-                    </div>
-                    <p class="text-slate-400 italic mt-2">
-                        Interpretation: A +1% change in regressor X<sub>j</sub> produces an estimated ε% variation in target Y.
-                    </p>
-                </div>
-                ''')
+            with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl text-white'):
+                with ui.row().classes('w-full items-center justify-between gap-4 pb-3 border-b border-slate-800'):
+                    ui.label('📚 Eco-RETINA Cloud – User Manual').classes('text-xl font-bold text-emerald-400')
+                    state.manual_select = ui.select(
+                        {i: f"{i + 1}. {t}" for i, (t, _) in enumerate(MANUAL_CHAPTERS)},
+                        value=0, label='Chapter', on_change=lambda e: show_manual_chapter(e.value)
+                    ).classes('w-72 rounded-xl')
+                state.manual_view = ui.column().classes('w-full manual-content mt-2')
+                with ui.row().classes('w-full justify-between mt-4 pt-3 border-t border-slate-800'):
+                    state.manual_prev_btn = ui.button('◀ Previous', on_click=lambda: show_manual_chapter(state.manual_idx - 1)).props('flat color=white').classes('rounded-xl')
+                    state.manual_next_btn = ui.button('Next ▶', on_click=lambda: show_manual_chapter(state.manual_idx + 1)).props('flat color=white').classes('rounded-xl')
+            show_manual_chapter(0)
 
     # Restauration automatique de session si disponible
     saved = app.storage.user.get('saved_runs', [])
