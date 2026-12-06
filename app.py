@@ -309,11 +309,11 @@ def show_summary_dialog(run_id, state):
     lines.append(SUB_SEP)
     lines.append(
         f" TRAIN | R²: {metrics.get('r2_tr', 0):>7.4f} | Adj R²: {metrics.get('adj_r2_tr', 0):>7.4f} | "
-        f"RMSE: {metrics.get('rmse_tr', 0):>10.4f} | MAPE: {metrics.get('mape_tr', 0):>6.2f}%"
+        f"RMSE: {metrics.get('rmse_tr', 0):>10.4f} | MAPE: {fmt_pct(metrics.get('mape_tr')):>7}"
     )
     lines.append(
         f" {'CV' if is_cv else 'TEST':<5} | R²: {metrics.get('r2_te', 0):>7.4f} | Adj R²: {metrics.get('adj_r2_te', 0):>7.4f} | "
-        f"RMSE: {metrics.get('rmse_te', 0):>10.4f} | MAPE: {metrics.get('mape_te', 0):>6.2f}%"
+        f"RMSE: {metrics.get('rmse_te', 0):>10.4f} | MAPE: {fmt_pct(metrics.get('mape_te')):>7}"
     )
     if f_stat:
         df_txt = f"df = ({f_stat['df_num']:.0f}, {f_stat['df_den']:.0f})" if f_stat.get('df_den') is not None else f"df = {f_stat['df_num']:.0f}"
@@ -634,17 +634,23 @@ class EcoRetinaChatAgent:
             url = "https://api.anthropic.com/v1/messages"
             headers["x-api-key"] = self.api_key
             headers["anthropic-version"] = "2023-06-01"
+            # Repli automatique côté serveur si le modèle refuse la requête (filtre de sécurité)
+            headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
             messages = self.history + [{"role": "user", "content": text}]
             payload = {
-                "model": "claude-3-5-sonnet-20241022",
-                "max_tokens": 1024,
+                "model": "claude-sonnet-5-5",
+                "max_tokens": 16000,
                 "system": self.system_prompt,
-                "messages": messages
+                "messages": messages,
+                "fallbacks": "default",
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                reply = data["content"][0]["text"]
+                if data.get("stop_reason") == "refusal":
+                    return "[The model declined to answer this request. Please rephrase your question.]"
+                # La réponse peut contenir des blocs de réflexion ou de repli avant le texte : on ne garde que le texte
+                reply = "\n".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": reply})
                 return reply
@@ -695,6 +701,23 @@ def _parse_csv_bytes(raw_bytes):
     df.columns = [str(c).strip() for c in df.columns]
     return df
 
+def safe_mape(y_true, y_pred):
+    """MAPE en %, ou NaN si la variable cible contient des valeurs nulles (MAPE non définie)."""
+    y_true = np.asarray(y_true, dtype=np.float64)
+    if len(y_true) == 0 or np.any(np.abs(y_true) < 1e-12):
+        return float('nan')
+    return float(mean_absolute_percentage_error(y_true, np.asarray(y_pred, dtype=np.float64)) * 100.0)
+
+
+def fmt_pct(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 'N/A'
+    return f"{v:.2f}%" if np.isfinite(v) else 'N/A'
+
+
+MAX_RUNS_IN_MEMORY = 5
 N_BOOTSTRAP_PENALIZED = 100  # Réplications bootstrap pour les écarts-types de Lasso / Ridge / ElasticNet
 
 
@@ -970,12 +993,22 @@ def execute_ml_math_core(df_input, algo, target, features, args):
 
     try:
         # 1. Sélection numérique stricte en float32
+        data_warnings = []
         df_subset = df_input[[target] + list(features)].apply(pd.to_numeric, errors='coerce')
-        df_clean = df_subset.dropna(subset=[target]).fillna(0)
+        n_no_target = int(df_subset[target].isna().sum())
+        df_clean = df_subset.dropna(subset=[target])
+        n_missing_cells = int(df_clean[list(features)].isna().sum().sum())
+        n_missing_rows = int(df_clean[list(features)].isna().any(axis=1).sum())
+        df_clean = df_clean.fillna(0)
         del df_subset
+        if n_no_target:
+            data_warnings.append(f"{n_no_target} row(s) without a numeric value of the target were removed.")
+        if n_missing_cells:
+            data_warnings.append(f"{n_missing_cells} missing or non-numeric value(s) in {n_missing_rows} row(s) were replaced by 0.")
 
         # Garde-fou Cloud : max 4000 lignes pour EcoRETINA
         if algo == 'EcoRETINA' and len(df_clean) > 4000:
+            data_warnings.append(f"EcoRETINA: random sample of 4,000 rows used out of {len(df_clean)} (cloud memory limit).")
             df_clean = df_clean.sample(n=4000, random_state=42)
 
         y = np.ascontiguousarray(df_clean[target].values, dtype=np.float32)
@@ -1048,18 +1081,22 @@ def execute_ml_math_core(df_input, algo, target, features, args):
 
     # --- CALCULS MÉTRIQUES COMPLETS (TRAIN & TEST) ---
     n_tr = len(y_train)
-    p_vars = len(features)
+    if algo == 'EcoRETINA':
+        # Nombre de régresseurs effectivement retenus (hors constante)
+        p_vars = len([f for f in feature_names_final if str(f).lower() not in ('const', 'constant', 'intercept')])
+    else:
+        p_vars = len(features)
     
     r2_tr = float(r2_score(y_train, y_train_pred))
     adj_r2_tr = float(1.0 - (1.0 - r2_tr) * (n_tr - 1) / max(n_tr - p_vars - 1, 1))
     rmse_tr = float(np.sqrt(mean_squared_error(y_train, y_train_pred)))
-    mape_tr = float(mean_absolute_percentage_error(y_train, y_train_pred) * 100.0)
+    mape_tr = safe_mape(y_train, y_train_pred)
 
     n_te = len(y_test)
     r2_te = float(r2_score(y_test, y_test_pred))
     adj_r2_te = float(1.0 - (1.0 - r2_te) * (n_te - 1) / max(n_te - p_vars - 1, 1))
     rmse_te = float(np.sqrt(mean_squared_error(y_test, y_test_pred)))
-    mape_te = float(mean_absolute_percentage_error(y_test, y_test_pred) * 100.0)
+    mape_te = safe_mape(y_test, y_test_pred)
 
     # Diagnostic des résidus Test (Shapiro-Wilk)
     resid_test = y_test - y_test_pred
@@ -1093,6 +1130,8 @@ def execute_ml_math_core(df_input, algo, target, features, args):
         'param_table': param_table,
         'f_stat': f_stat,
         'validation': validation,
+        'predict_fn': predict_fn,  # prédiction à partir des features brutes (utilisée par l'onglet Predict)
+        'warnings': data_warnings,
         'X_test': X_test,  # Indispensable pour les élasticités
         'y_train': np.asarray(y_train, dtype=np.float64).tolist(),
         'y_train_pred': np.asarray(y_train_pred, dtype=np.float64).tolist(),
@@ -1203,9 +1242,23 @@ def main_page():
                     chosen_cont = [col for col, cb in state.cont_checkboxes.items() if cb.value]
                     chosen_dummy = [col for col, cb in state.dummy_checkboxes.items() if cb.value]
                     
+                    if not pd.api.types.is_numeric_dtype(state.df[target]):
+                        return ui.notify(f"The target '{target}' is not numeric. Choose a numeric target variable.", type='warning')
+
                     cont_features = [v for v in chosen_cont if v != target]
-                    dummy_features = [v for v in chosen_dummy if v != target]
-                    
+                    dummy_features = [v for v in chosen_dummy if v != target and v not in cont_features]
+                    both = [v for v in chosen_dummy if v != target and v in cont_features]
+                    if both:
+                        ui.notify(f"Selected in both lists, used as continuous: {', '.join(both[:5])}", type='info')
+
+                    text_cols = [v for v in cont_features + dummy_features if not pd.api.types.is_numeric_dtype(state.df[v])]
+                    if text_cols:
+                        cont_features = [v for v in cont_features if v not in text_cols]
+                        dummy_features = [v for v in dummy_features if v not in text_cols]
+                        ui.notify(f"Text column(s) excluded from the predictors: {', '.join(text_cols[:5])}"
+                                  f"{'…' if len(text_cols) > 5 else ''}. Encode them into dummies first (AI Copilot).",
+                                  type='warning', timeout=8000)
+
                     if not cont_features and not dummy_features: 
                         return ui.notify("Please select at least one explanatory feature (Continuous or Dummy)!", type='warning')
         
@@ -1223,8 +1276,8 @@ def main_page():
                         'split_ratio': float(state.split_slider.value) / 100.0,
                         'split_strategy': state.split_strategy,
                         'k_folds': int(state.kfold_input.value or 5),
-                        'cont_names': [c for c in chosen_cont if c != target],
-                        'dummy_names': [d for d in chosen_dummy if d != target],
+                        'cont_names': cont_features,
+                        'dummy_names': dummy_features,
                         'eco_loss': str(getattr(state, 'eco_loss', type('obj', (), {'value': "mse"})).value),
                         'eco_reg_type': str(getattr(state, 'eco_reg_type', type('obj', (), {'value': "linear"})).value),
                         'eco_cross_dummy': str(getattr(state, 'eco_cross_dummy', type('obj', (), {'value': "False"})).value),
@@ -1299,15 +1352,27 @@ def main_page():
                         return
                 
                     run_id = f"Run_{time.strftime('%H%M%S')}"
+                    if run_id in state.run_history or any(r.get('run') == run_id for r in state.compare_table_ui.rows):
+                        suffix = 2
+                        while f"{run_id}_{suffix}" in state.run_history or any(r.get('run') == f"{run_id}_{suffix}" for r in state.compare_table_ui.rows):
+                            suffix += 1
+                        run_id = f"{run_id}_{suffix}"
                     state.run_history[run_id] = res
                     state.latest_run_by_algo[algo] = run_id
-                    persist_session_state()
-                    
-                    # Évite d'accumuler plus de 5 runs en RAM
-                    if len(state.run_history) > 5:
+
+                    # Évite d'accumuler plus de MAX_RUNS_IN_MEMORY runs en RAM : les métriques restent dans le tableau
+                    while len(state.run_history) > MAX_RUNS_IN_MEMORY:
                         oldest = next(iter(state.run_history))
                         del state.run_history[oldest]
-                    
+                        for row in state.compare_table_ui.rows:
+                            if row.get('run') == oldest:
+                                row['in_memory'] = False
+                        state.log(f"{oldest} removed from memory (only the {MAX_RUNS_IN_MEMORY} most recent runs are kept); its metrics stay in the table.")
+
+                    for w in res.get('warnings', []):
+                        ui.notify(w, type='warning', timeout=8000)
+                        state.log(f"[{run_id}] {w}")
+
                     co2_val = res['metrics'].get('emissions', np.nan)
                     if co2_val is not None and not np.isnan(co2_val):
                         co2_str = f"{co2_val:.6f}" if co2_val >= 1e-5 else f"{co2_val:.2e}"
@@ -1318,12 +1383,14 @@ def main_page():
                         'run': run_id, 
                         'algo': algo if res['validation']['type'] != 'kfold' else f"{algo} ({res['validation']['k']}-fold CV)",
                         'r2_tr': f"{res['metrics']['r2_tr']:.4f}", 
-                        'mape_tr': f"{res['metrics']['mape_tr']:.2f}%",
+                        'mape_tr': fmt_pct(res['metrics']['mape_tr']),
                         'r2_te': f"{res['metrics']['r2_te']:.4f}", 
                         'rmse_te': f"{res['metrics']['rmse_te']:.4f}",
-                        'mape_te': f"{res['metrics']['mape_te']:.2f}%", 
-                        'co2': co2_str
+                        'mape_te': fmt_pct(res['metrics']['mape_te']),
+                        'co2': co2_str,
+                        'in_memory': True,
                     }])
+                    persist_session_state()
                     
                     state.algo_status_lbl.text = f"Model saved: {run_id}"
                     state.log(f"Pipeline completed successfully for {algo}.")
@@ -1415,7 +1482,7 @@ def main_page():
                 clean_metrics = {}
                 for k, v in m.items():
                     if isinstance(v, (np.floating, float)):
-                        clean_metrics[k] = float(v) if not np.isnan(v) else 0.0
+                        clean_metrics[k] = float(v) if not np.isnan(v) else None
                     elif isinstance(v, (np.integer, int)):
                         clean_metrics[k] = int(v)
                     elif isinstance(v, str):
@@ -1463,6 +1530,9 @@ def main_page():
             if "table_rows" in data:
                 state.compare_table_ui.rows.clear()
                 for row in data["table_rows"]:
+                    row = dict(row)
+                    if row.get('run') not in state.run_history:
+                        row['in_memory'] = False
                     state.compare_table_ui.add_rows([row])
                 state.compare_table_ui.update()
 
@@ -1723,6 +1793,15 @@ def main_page():
                 state.nn_lr = ui.number(label='Learning Rate', value=0.001, format='%.4f').classes('w-28 rounded-xl')
                 state.nn_iter = ui.number(label='Max Iterations', value=200).classes('w-28 rounded-xl')
 
+    def clear_all_runs():
+        state.compare_table_ui.rows.clear()
+        state.compare_table_ui.update()
+        state.run_history.clear()
+        state.latest_run_by_algo.clear()
+        persist_session_state()
+        sync_predict_runs()
+        state.log("Benchmark table and trained models cleared.")
+
     def export_all_residuals():
         """Un seul CSV (format long) avec les résidus Train/Test de tous les runs de la session."""
         frames = [build_residuals_dataframe(r_id, r_data) for r_id, r_data in state.run_history.items()]
@@ -1770,7 +1849,6 @@ def main_page():
 
         raw_feats = run_data['raw_features']
         model = run_data['model']
-        feature_names = run_data['feature_names']
         target_col = run_data['target_col']
 
         # Vérification des colonnes nécessaires
@@ -1779,28 +1857,44 @@ def main_page():
             return ui.notify(f"Missing features in prediction dataset: {missing_cols[:3]}...", type='negative')
 
         try:
-            X_new = state.df_predict[raw_feats].fillna(0).values.astype(np.float32)
-            if 'const' in feature_names:
-                X_new = sm.add_constant(X_new, has_constant='add')
-            
-            preds = model.predict(pd.DataFrame(X_new, columns=feature_names))
+            X_df = state.df_predict[raw_feats].apply(pd.to_numeric, errors='coerce')
+            n_missing = int(X_df.isna().any(axis=1).sum())
+            X_new = np.ascontiguousarray(X_df.fillna(0).values, dtype=np.float32)
+            if n_missing:
+                ui.notify(f"{n_missing} row(s) with missing or non-numeric values: replaced by 0 for prediction.", type='warning')
+
+            # EcoRETINA : un zéro inédit sur une variable affectée d'une puissance négative donne une prédiction aberrante
+            if run_data.get('model_name') == 'EcoRETINA' and any(p < 0 for p in getattr(model, 'params', [])):
+                trained_zero_cols = set(getattr(model, 'cols_with_zeros_', [])) | set(getattr(model, 'translations_', {}).keys())
+                risky = [raw_feats[c] for c in getattr(model, 'con_cols_indices', [])
+                         if c not in trained_zero_cols and (X_new[:, c] == 0).any()]
+                if risky:
+                    ui.notify(f"Warning: zeros in {', '.join(risky[:3])} were not seen during training; "
+                              "predictions for these rows may be unreliable (negative powers).", type='warning', timeout=10000)
+
+            predict_fn = run_data.get('predict_fn')
+            if predict_fn is None:
+                return ui.notify("This run cannot be used for prediction (restored from a session file).", type='warning')
+            preds = np.asarray(predict_fn(X_new), dtype=np.float64).flatten()
             pred_col = f"Predicted_{target_col}_{run_id}"
             state.df_predict[pred_col] = preds
 
             # Évaluation out-of-sample si la variable cible est présente dans le dataset
             eval_metrics = {}
             if target_col in state.df_predict.columns:
-                y_true = pd.to_numeric(state.df_predict[target_col], errors='coerce').dropna().values
-                if len(y_true) == len(preds):
-                    oos_r2 = float(r2_score(y_true, preds))
-                    oos_rmse = float(np.sqrt(mean_squared_error(y_true, preds)))
-                    oos_mape = float(mean_absolute_percentage_error(y_true, preds) * 100.0)
+                y_all = pd.to_numeric(state.df_predict[target_col], errors='coerce').values
+                mask = np.isfinite(y_all)
+                y_true, preds_eval = y_all[mask], preds[mask]
+                if mask.sum() >= 2:
+                    oos_r2 = float(r2_score(y_true, preds_eval))
+                    oos_rmse = float(np.sqrt(mean_squared_error(y_true, preds_eval)))
+                    oos_mape = safe_mape(y_true, preds_eval)
                     eval_metrics = {
                         'oos_r2': oos_r2,
                         'oos_rmse': oos_rmse,
                         'oos_mape': oos_mape,
                         'y_true': y_true,
-                        'preds': preds
+                        'preds': preds_eval
                     }
                     ui.notify(f"Inference complete! Out-of-sample R²: {oos_r2:.4f} | RMSE: {oos_rmse:.2f}", type='positive')
                 else:
@@ -1851,7 +1945,7 @@ def main_page():
                                     ui.label(f"{m['oos_rmse']:.4f}").classes('text-xl font-mono font-bold text-cyan-400')
                                 with ui.column().classes('items-center'):
                                     ui.label('OOS MAPE').classes('text-xs text-slate-400 uppercase font-bold')
-                                    ui.label(f"{m['oos_mape']:.2f}%").classes('text-xl font-mono font-bold text-amber-400')
+                                    ui.label(fmt_pct(m['oos_mape'])).classes('text-xl font-mono font-bold text-amber-400')
 
                             plot_b64 = generate_prediction_plot_base64(m['y_true'], m['preds'], last_eval['target_col'])
                             ui.image(f'data:image/png;base64,{plot_b64}').classes('w-full rounded-xl shadow-xl')
@@ -1996,7 +2090,7 @@ def main_page():
                 parts.append(
                     f"Last run {r_id}: {r.get('model_name')} on target {r.get('target_col')} ({val_txt}); "
                     f"R2 train {m.get('r2_tr', float('nan')):.4f}, R2 test {m.get('r2_te', float('nan')):.4f}, "
-                    f"RMSE test {m.get('rmse_te', float('nan')):.4f}, MAPE test {m.get('mape_te', float('nan')):.2f}%, "
+                    f"RMSE test {m.get('rmse_te', float('nan')):.4f}, MAPE test {fmt_pct(m.get('mape_te'))}, "
                     f"Shapiro-Wilk p {m.get('norm_p_val', float('nan')):.4f}, emissions {m.get('emissions', 0):.2e} kgCO2eq."
                 )
             return "[WORKBENCH CONTEXT - " + " ".join(parts) + "]\n\nUser question: "
@@ -2181,7 +2275,8 @@ def main_page():
                             'body-cell-action',
                             r'''
                             <q-td :props="props">
-                                <q-btn 
+                                <span v-if="props.row.in_memory === false" class="text-slate-500 text-xs italic">not in memory</span>
+                                <q-btn v-else
                                     dense 
                                     size="sm" 
                                     class="bg-emerald-600 text-white font-bold px-3 py-1 rounded-lg hover:bg-emerald-500"
@@ -2204,7 +2299,7 @@ def main_page():
                         state.compare_table_ui.on('open_report', on_open_report)
 
                         with ui.row().classes('w-full justify-between mt-6'):
-                            ui.button('Clear Table', on_click=lambda: state.compare_table_ui.rows.clear()).classes('bg-red-600/80 rounded-xl')
+                            ui.button('Clear Table', on_click=clear_all_runs).classes('bg-red-600/80 rounded-xl')
                             with ui.row().classes('gap-2'):
                                 ui.button('Export All Residuals (CSV)', icon='download', on_click=export_all_residuals).classes('bg-indigo-600 rounded-xl font-bold')
                                 ui.button('Export Comparison CSV', on_click=export_comparison_matrix).classes('bg-emerald-600 rounded-xl font-bold')
@@ -2267,12 +2362,13 @@ def main_page():
             state.compare_table_ui.add_rows([{
                 'run': s.get('run_id'),
                 'algo': s.get('algo'),
-                'r2_tr': f"{m.get('r2_tr', 0):.4f}",
-                'mape_tr': f"{m.get('mape_tr', 0):.2f}%",
-                'r2_te': f"{m.get('r2_te', 0):.4f}",
-                'rmse_te': f"{m.get('rmse_te', 0):.4f}",
-                'mape_te': f"{m.get('mape_te', 0):.2f}%",
-                'co2': f"{m.get('emissions', 0):.6f}" if m.get('emissions', 0) > 0 else "N/A"
+                'r2_tr': _fmt_num(m.get('r2_tr'), '.4f'),
+                'mape_tr': fmt_pct(m.get('mape_tr')),
+                'r2_te': _fmt_num(m.get('r2_te'), '.4f'),
+                'rmse_te': _fmt_num(m.get('rmse_te'), '.4f'),
+                'mape_te': fmt_pct(m.get('mape_te')),
+                'co2': f"{m.get('emissions') or 0:.6f}" if (m.get('emissions') or 0) > 0 else "N/A",
+                'in_memory': False,
             }])
 
     refresh_algo_param_view()
@@ -2310,9 +2406,17 @@ def main_page():
 # ==========================================
 # 5. DÉMARRAGE DU SERVEUR SUR RENDER
 # ==========================================
+# Secret de signature des sessions : à définir dans les variables d'environnement Render (STORAGE_SECRET).
+# À défaut, un secret aléatoire est généré à chaque démarrage (les sessions sont alors perdues au redémarrage).
+STORAGE_SECRET = os.environ.get('STORAGE_SECRET')
+if not STORAGE_SECRET:
+    import secrets
+    STORAGE_SECRET = secrets.token_urlsafe(32)
+    print("[WARNING] STORAGE_SECRET is not set: using a random secret for this process.")
+
 ui.run(
     port=int(os.environ.get('PORT', 8080)), 
     title="EcoRETINA Intelligence", 
     reload=False,
-    storage_secret="ecoretina_production_secure_secret_key"
+    storage_secret=STORAGE_SECRET
 )

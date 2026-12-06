@@ -14,7 +14,7 @@ Repeat step 2 with other algorithms or settings: all runs of the session are com
 ### What to know about the cloud version
 
 - **Your data stays in your session.** Datasets and trained models are held in the server memory of your browser session only. Closing or reloading the page discards them (the benchmark table can be saved with **Export Session**, see *Top Bar & Navigation*).
-- **Memory limits.** The server has limited RAM. The application keeps the **5 most recent runs** in memory, and **EcoRETINA uses a random sample of at most 4,000 rows** when the dataset is larger. For very large datasets, use the desktop version of Eco-RETINA.
+- **Memory limits.** The server has limited RAM. The application keeps the **5 most recent runs** in memory (older runs stay in the benchmark table with their metrics, marked *not in memory*), and **EcoRETINA uses a random sample of at most 4,000 rows** when the dataset is larger (a warning is displayed). For very large datasets, use the desktop version of Eco-RETINA.
 - **Simplified settings.** Some options of the desktop version (Excel/JSON import, scaling, categorical encoding, run renaming…) are not available in the cloud version.
 
 ## Top Bar & Navigation
@@ -45,8 +45,8 @@ The **≡** icon in the upper-left corner opens the navigation panel:
 
 **Data preparation tips**
 
-- Explanatory variables must be numeric. Text columns can be converted into 0/1 dummies by asking the AI Copilot (see *AI Copilot*) or beforehand in a spreadsheet; if a text column is selected as a predictor, its values are treated as missing and set to 0.
-- At estimation time, rows with a missing target (Y) are removed and missing values in the explanatory variables are replaced by **0**. Clean or impute missing values beforehand if 0 is not meaningful.
+- Explanatory variables must be numeric. Text columns can be converted into 0/1 dummies by asking the AI Copilot (see *AI Copilot*) or beforehand in a spreadsheet; a text column selected as a predictor is automatically excluded from the run, with a warning.
+- At estimation time, rows with a missing target (Y) are removed and missing values in the explanatory variables are replaced by **0**. A warning tells you how many rows and values were affected. Clean or impute missing values beforehand if 0 is not meaningful.
 
 ### 2. Sample split
 
@@ -224,9 +224,9 @@ Typical uses: plot residuals against an explanatory variable or over time, detec
 ## Metrics & Interpretation
 
 - **R²** – share of the variance of Y explained by the model. On the test sample it can be negative if the model predicts worse than the mean.
-- **Adjusted R²** – R² corrected for the number of variables *p* and observations *n*: R̄² = 1 − (1 − R²) × (n − 1) / (n − p − 1).
+- **Adjusted R²** – R² corrected for the number of variables *p* and observations *n*: R̄² = 1 − (1 − R²) × (n − 1) / (n − p − 1). For EcoRETINA, *p* is the number of regressors retained by the algorithm.
 - **RMSE** – root mean squared error, in the units of Y. Penalizes large errors.
-- **MAPE** – mean absolute percentage error. Easy to read, but it explodes when Y takes values close to zero: use RMSE in that case.
+- **MAPE** – mean absolute percentage error. Easy to read, but it explodes when Y takes values close to zero: use RMSE in that case. When Y contains zeros, MAPE is undefined and shown as N/A.
 - **F-statistic** – tests the joint significance of all the explanatory variables. A p-value below 0.05 means that the variables, taken together, explain Y significantly.
 - **t-statistic and p-value** – test whether a coefficient is different from zero. As a rule of thumb, |t| > 1.96 means significant at 5%.
 - **Shapiro-Wilk test** – tests the normality of the test residuals. A p-value above 0.05 is consistent with normally distributed errors, which supports the validity of t- and F-tests. With large samples the test rejects normality for minor deviations: look at the histogram as well.
@@ -236,7 +236,7 @@ Typical uses: plot residuals against an explanatory variable or over time, detec
 
 ## Tab 4 – Predict (New Data)
 
-1. **Load New Dataset** – upload a CSV file containing the **same explanatory columns** (same names) as those used to train the model. Missing values are replaced by 0.
+1. **Load New Dataset** – upload a CSV file containing the **same explanatory columns** (same names) as those used to train the model. Missing values are replaced by 0 (with a warning). For EcoRETINA, a warning is also shown when a variable contains zeros that did not exist in the training data, since negative powers can then produce unreliable predictions.
 2. **Select Trained Model** – choose a run. The list is refreshed when you open the tab; **Apply Model** refreshes it manually.
 3. **Run Prediction** – adds a column `Predicted_<Target>_<RunID>` to the dataset.
 4. **Visualize Results** – shows the first 50 rows. If the file also contains the target variable, the out-of-sample R², RMSE and MAPE are computed, with an actual vs predicted chart and the distribution of the prediction errors.
@@ -258,7 +258,7 @@ The AI Copilot is an assistant acting as an econometrician and a guide to the wo
 | Google Gemini | gemini-2.5-flash | Google AI Studio (key starting with `AIza`) |
 | OpenAI (ChatGPT) | gpt-4o-mini | OpenAI Platform (`sk-…`) |
 | Groq | llama-3.3-70b-versatile | Groq Cloud Console (`gsk_…`) |
-| Claude (Anthropic) | claude-3-5-sonnet | Anthropic Console (`sk-ant-…`) |
+| Claude (Anthropic) | claude-sonnet-5-5 | Anthropic Console (`sk-ant-…`) |
 
 3. Click **Connect AI Agent**, then type your question and press **Send** (or Enter).
 

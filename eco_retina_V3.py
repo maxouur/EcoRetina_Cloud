@@ -217,8 +217,13 @@ class EcoRETINA:
     def predict(self, X: NDArray, confidence: float = 0.95) -> NDArray:
         X_transformed = self.transform(X)
         y_pred = self.sm_model.predict(X_transformed)
-        from utils import get_intervals
-        self.pi_lower, self.pi_upper, self.ci_lower, self.ci_upper = get_intervals(y_train=self.y, X_train=self.X, beta=self.sm_model.params.values, X_new=X_transformed, confidence=confidence)
+        if hasattr(self.sm_model, 'rsquared'):
+            # Intervalles de confiance et de prédiction : uniquement pour le modèle linéaire (OLS)
+            from utils import get_intervals
+            self.pi_lower, self.pi_upper, self.ci_lower, self.ci_upper = get_intervals(y_train=self.y, X_train=self.X, beta=self.sm_model.params.values, X_new=X_transformed, confidence=confidence)
+        else:
+            # Logit / Probit : y_pred est une probabilité, des intervalles linéaires n'auraient pas de sens
+            self.pi_lower = self.pi_upper = self.ci_lower = self.ci_upper = None
         return y_pred
 
     def _prepare_data(self, X: NDArray, y: NDArray, max_instances: int, seed: int) -> Tuple[NDArray, NDArray]:

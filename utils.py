@@ -491,28 +491,17 @@ def get_intervals(y_train:NDArray, X_train:NDArray, beta:NDArray, X_new:NDArray,
     alpha = 1 - confidence
     t_crit = t.ppf(1 - alpha / 2, df=n - k)
 
-    pi_lower = np.empty(X_new.shape[0], dtype=np.float64)
-    pi_upper = np.empty(X_new.shape[0], dtype=np.float64)
-    ci_lower = np.empty(X_new.shape[0], dtype=np.float64)
-    ci_upper = np.empty(X_new.shape[0], dtype=np.float64)
+    # Version vectorisée : x* (X'X)^-1 x*' pour toutes les lignes en une seule opération
+    XTX_inv = np.linalg.pinv(X_train.T @ X_train)
+    X_new = np.asarray(X_new, dtype=np.float64)
+    y_star = X_new @ beta
+    quad = np.einsum('ij,jk,ik->i', X_new, XTX_inv, X_new)
 
-    XTX_inv = np.linalg.inv(X_train.T @ X_train)
+    margin_pi = t_crit * np.sqrt(sigma2 * (1 + quad))
+    margin_ci = t_crit * np.sqrt(np.maximum(sigma2 * quad, 0))
 
-    for i in range(X_new.shape[0]):
-        
-        x_star=X_new[i, :]
-        y_star = (x_star @ beta)
-     
-        pred_var_pi = sigma2 * (1 + x_star @ XTX_inv @ x_star.T)
-        pred_var_ci = sigma2 * (x_star @ XTX_inv @ x_star.T)
-
-        margin_pi = (t_crit * np.sqrt(pred_var_pi))
-        margin_ci = (t_crit * np.sqrt(pred_var_ci))
-
-        pi_lower[i] = y_star - margin_pi
-        pi_upper[i] = y_star + margin_pi
-        ci_lower[i] = y_star - margin_ci
-        ci_upper[i] = y_star + margin_ci
+    pi_lower, pi_upper = y_star - margin_pi, y_star + margin_pi
+    ci_lower, ci_upper = y_star - margin_ci, y_star + margin_ci
 
     return pi_lower, pi_upper, ci_lower, ci_upper
     
