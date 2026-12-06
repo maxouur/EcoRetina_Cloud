@@ -394,7 +394,7 @@ def show_summary_dialog(run_id, state):
     # 5. Interface
     with ui.dialog() as dialog, ui.card().classes('w-11/12 max-w-5xl bg-slate-900 border border-slate-700 text-slate-100 p-4 rounded-2xl'):
         with ui.row().classes('w-full justify-between items-center pb-2 border-b border-slate-800'):
-            ui.label(f"Detailed Analysis - {run_id} ({model_name})").classes('text-base font-bold text-emerald-400')
+            ui.label(f"Detailed Analysis - {run_id} ({model_name})").classes('eco-title')
             ui.button(icon='close', on_click=dialog.close).props('flat round dense').classes('text-slate-400 hover:text-white')
 
         with ui.tabs().classes('w-full text-slate-300') as tabs:
@@ -545,10 +545,10 @@ class EcoRetinaChatAgent:
         self.system_prompt = (
             "You are the Chief Econometrician and AI Support Guide for the EcoRETINA ML Workbench.\n\n"
             "ROLE 1 - WORKBENCH NAVIGATOR: Guide users if they are lost.\n"
-            "- Tab 1 (Data): Import, handle outliers, encode dummies, drop columns, scale data.\n"
-            "- Tab 2 (Algorithms): Select model, set hyperparameters, run training pipeline.\n"
-            "- Tab 3 (Compare): Compare runs, analyze stats, view historical benchmarks.\n"
-            "- Tab 4 (Predict): Load new datasets for Inference and export predictions.\n\n"
+            "- Data section (left menu): Import, handle outliers, encode dummies, drop columns, scale data.\n"
+            "- Models section: Select model, set hyperparameters, run training pipeline.\n"
+            "- Compare section: Compare runs, analyze stats, view historical benchmarks.\n"
+            "- Predict section: Load new datasets for Inference and export predictions.\n\n"
             "ROLE 2 - SENIOR ECONOMETRICIAN: When analyzing run metrics, provide a rigorous academic interpretation:\n"
             "1. Assess R-squared and Adjusted R-squared to explain the variance captured.\n"
             "2. Identify potential OVERFITTING by strictly comparing Train vs Test performance.\n"
@@ -1181,13 +1181,39 @@ def main_page():
     state = Workspace()
     
     ui.dark_mode().enable()
-    
+    # Thème « tableau de bord » : une seule couleur d'accent, neutres légèrement verts
+    ui.colors(primary='#5FD39A', secondary='#2B3B35', dark='#151E1B', dark_page='#0E1412',
+              positive='#1F7A52', negative='#F2685E', warning='#F2B45A', info='#6CB6FF')
+
     ui.add_head_html('''
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+    <style type="text/tailwindcss">
+        @theme {
+            --color-slate-100: #EEF3F0; --color-slate-200: #E4ECE8; --color-slate-300: #C8D4CE;
+            --color-slate-400: #8FA39A; --color-slate-500: #6F827A; --color-slate-600: #4A5C55;
+            --color-slate-700: #2E3E38; --color-slate-800: #22302B; --color-slate-900: #151E1B;
+            --color-slate-950: #0E1412;
+            --color-emerald-300: #7FE0B0; --color-emerald-400: #5FD39A; --color-emerald-500: #3FBF80;
+            --color-emerald-600: #1F7A52; --color-emerald-700: #186343;
+            --color-teal-300: #7FE0B0; --color-teal-500: #3FBF80;
+            --color-blue-600: #2B3B35; --color-indigo-600: #2B3B35;
+        }
+    </style>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js" 
             onload="renderMathInElement(document.body);"></script>
     <style>
+        body, .q-field, .q-btn, .q-tab, .q-table { font-family: Inter, system-ui, sans-serif; }
+        body.body--dark { background: #0E1412; color: #E4ECE8; }
+        .eco-title { font-family: 'Space Grotesk', Inter, sans-serif; font-size: 1.15rem; font-weight: 600; color: #E4ECE8; }
+        .eco-brand { font-family: 'Space Grotesk', Inter, sans-serif; font-size: 1.15rem; font-weight: 600; color: #E4ECE8; }
+        .eco-nav { min-height: 44px; border-radius: 8px !important; color: #AEBDB6 !important; font-weight: 500 !important; }
+        .eco-nav.eco-nav-active { background: #1C2925 !important; color: #E4ECE8 !important; font-weight: 600 !important; }
+        .eco-nav-section { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #8FA39A; font-weight: 600; padding: 16px 12px 6px; }
+        .eco-kpi-value { font-family: 'Space Grotesk', Inter, sans-serif; font-size: 1.8rem; font-weight: 600; color: #E4ECE8; font-variant-numeric: tabular-nums; }
+        .bg-primary.text-white, .bg-primary.text-white .q-icon, .q-btn.bg-primary { color: #0E1412 !important; }
         .q-btn { border-radius: 12px !important; text-transform: none !important; font-weight: 600 !important; }
         .q-field { border-radius: 14px !important; }
         .q-field__control { border-radius: 14px !important; }
@@ -1205,31 +1231,6 @@ def main_page():
         .manual-content th { background: #1e293b; color: #6ee7b7; }
     </style>
     ''')
-
-    with ui.column().classes('w-full max-w-7xl mx-auto p-4'):
-        with ui.row().classes('w-full justify-between items-center bg-slate-900 border border-slate-800 p-4 rounded-xl mb-6 shadow-lg'):
-            with ui.column().classes('gap-1'):
-                with ui.row().classes('items-center gap-2'):
-                    ui.label('Eco-RETINA Research Workbench').classes('text-xl font-bold text-emerald-400')
-                    ui.badge('v1.0 Cloud', color='emerald').props('outline')
-                ui.label('Econometric AI, Causal Inference & Sustainable Machine Learning').classes('text-xs text-slate-400')
-            
-            with ui.column().classes('items-end gap-1'):
-                ui.label('Authors & Research Leads:').classes('text-[11px] font-semibold text-slate-400 uppercase tracking-wider')
-                
-                # Maxime Elek
-                with ui.row().classes('items-center gap-2'):
-                    ui.label('Maxime Elek').classes('text-xs font-semibold text-slate-200')
-                    ui.link('maxime.elek@gmail.com', 'mailto:maxime.elek@gmail.com').classes('text-xs text-emerald-400 hover:underline font-mono')
-                    
-                # Jules
-                with ui.row().classes('items-center gap-2'):
-                    ui.label('Jules Bernadac').classes('text-xs font-semibold text-slate-200')
-                    ui.link('jules.bernadac@gmail.com', 'mailto:jules.bernadac@gmail.com').classes('text-xs text-emerald-400 hover:underline font-mono')
-
-                # Auteurs de l'Eco-RETINA original (rôle secondaire)
-                ui.label('Original Eco-RETINA authors:').classes('text-[10px] font-semibold text-slate-500 uppercase tracking-wider mt-1')
-                ui.label('Teodosio Pérez-Amaral · Javier Capilla').classes('text-xs text-slate-300')
 
     async def trigger_pipeline_execution():
                 try:
@@ -1390,6 +1391,7 @@ def main_page():
                         'co2': co2_str,
                         'in_memory': True,
                     }])
+                    refresh_kpis()
                     persist_session_state()
                     
                     state.algo_status_lbl.text = f"Model saved: {run_id}"
@@ -1535,6 +1537,7 @@ def main_page():
                         row['in_memory'] = False
                     state.compare_table_ui.add_rows([row])
                 state.compare_table_ui.update()
+                refresh_kpis()
 
             ui.notify(f"Restored {len(data.get('table_rows', []))} runs from session backup!", type='positive')
             state.log("Session backup loaded successfully.")
@@ -1616,7 +1619,7 @@ def main_page():
 
         with ui.dialog() as dialog, ui.card().classes('w-11/12 max-w-5xl bg-slate-900 rounded-2xl text-white p-4'):
             with ui.row().classes('w-full justify-between items-center pb-2 border-b border-slate-800'):
-                ui.label('Dataset Preview, Descriptive Statistics & Distributions').classes('text-md font-bold text-emerald-400')
+                ui.label('Dataset Preview, Descriptive Statistics & Distributions').classes('eco-title')
                 ui.button(icon='close', on_click=dialog.close).props('flat round dense').classes('text-slate-400 hover:text-white')
 
             with ui.tabs().classes('w-full text-slate-300') as view_tabs:
@@ -1800,7 +1803,46 @@ def main_page():
         state.latest_run_by_algo.clear()
         persist_session_state()
         sync_predict_runs()
+        refresh_kpis()
         state.log("Benchmark table and trained models cleared.")
+
+    def refresh_kpis():
+        """Tuiles du haut de l'onglet Compare : meilleur R² test, plus faible MAPE test, CO₂ total, runs en mémoire."""
+        if getattr(state, 'kpi', None) is None:
+            return
+        rows = state.compare_table_ui.rows
+
+        def _num(v):
+            try:
+                return float(str(v).replace('⭐', '').replace('★', '').replace('%', '').strip())
+            except ValueError:
+                return None
+
+        r2 = [(_num(r.get('r2_te')), r.get('run')) for r in rows]
+        r2 = [x for x in r2 if x[0] is not None and np.isfinite(x[0])]
+        mape = [(_num(r.get('mape_te')), r.get('run')) for r in rows]
+        mape = [x for x in mape if x[0] is not None and np.isfinite(x[0])]
+        co2 = [c for c in (_num(r.get('co2')) for r in rows) if c is not None and np.isfinite(c)]
+
+        best = max(r2) if r2 else None
+        low = min(mape) if mape else None
+        total_g = sum(co2) * 1000  # kg -> g
+
+        def _fmt_mass(g):
+            if g >= 1:
+                return f"{g:.3g} g"
+            if g >= 1e-3:
+                return f"{g * 1e3:.3g} mg"
+            return f"{g * 1e6:.3g} µg"
+        tiles = {
+            'r2': (f"{best[0]:.3f}" if best else '–', f"{best[1]}" if best else 'no run yet'),
+            'mape': (f"{low[0]:.2f}%" if low else '–', f"{low[1]}" if low else 'no run yet'),
+            'co2': (_fmt_mass(total_g) if co2 else '–', f"CO₂eq · {len(co2)} run(s)" if co2 else 'not measured'),
+            'mem': (f"{len(state.run_history)} / {MAX_RUNS_IN_MEMORY}", f"{len(rows)} run(s) in the table"),
+        }
+        for key, (value, sub) in tiles.items():
+            state.kpi[key][0].text = value
+            state.kpi[key][1].text = sub
 
     def export_all_residuals():
         """Un seul CSV (format long) avec les résidus Train/Test de tous les runs de la session."""
@@ -1831,7 +1873,7 @@ def main_page():
             ui.notify(f"Found {len(runs)} trained model(s) ready for prediction.", type='positive')
         else:
             state.predict_run_select.value = None
-            ui.notify("No trained models found! Run a model in Tab 2 first.", type='warning')
+            ui.notify("No trained models found! Run a model in the Models section first.", type='warning')
         
         # FORCER le rafraîchissement visuel dans Quasar / NiceGUI
         state.predict_run_select.update()
@@ -1923,7 +1965,7 @@ def main_page():
         with ui.dialog() as dialog:
             with ui.card().classes('w-11/12 max-w-5xl max-h-[90vh] bg-slate-900 border border-slate-700 rounded-2xl text-white p-4 flex flex-col'):
                 with ui.row().classes('w-full justify-between items-center pb-2 border-b border-slate-800'):
-                    ui.label('📊 Prediction Evaluation & Inferred Dataset').classes('text-md font-bold text-emerald-400')
+                    ui.label('Prediction Evaluation & Inferred Dataset').classes('eco-title')
                     ui.button(icon='close', on_click=dialog.close).props('flat round dense').classes('text-slate-400 hover:text-white')
 
                 with ui.tabs().classes('w-full text-slate-300') as p_tabs:
@@ -1987,38 +2029,71 @@ def main_page():
         state.manual_next_btn.set_enabled(idx < len(MANUAL_CHAPTERS) - 1)
 
     # --- RENDU VISUEL ET PANNEAUX ---
-    with ui.header().classes('bg-slate-900/80 backdrop-blur-md text-white items-center justify-between p-4 shadow-xl m-4 rounded-2xl border border-slate-800'):
-        with ui.row().classes('items-center gap-4'):
-            ui.label('≡').classes('text-3xl cursor-pointer hover:text-emerald-400 transition-colors').on('click', lambda: left_drawer.toggle())
-            ui.label('EcoRETINA Intelligence').classes('text-xl font-black tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-teal-300')
-        with ui.row().classes('items-center gap-3'):
-            ui.button('↩ Undo', on_click=apply_undo).props('flat color=white').classes('hover:bg-slate-800 rounded-xl')
-            ui.button('↪ Redo', on_click=apply_redo).props('flat color=white').classes('hover:bg-slate-800 rounded-xl')
-            
-            # Boutons de sauvegarde & restauration
-            ui.button('💾 Export Session', on_click=export_full_session_json).props('flat color=white').classes('hover:bg-slate-800 rounded-xl text-xs')
-            
+    with ui.header().classes('bg-slate-950 text-slate-200 items-center justify-between px-4 py-2 border-b border-slate-800 no-wrap'):
+        with ui.row().classes('items-center gap-3 no-wrap'):
+            ui.button(icon='menu', on_click=lambda: left_drawer.toggle()).props('flat round color=grey-5 aria-label="Toggle navigation"')
+            ui.html('<svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="12" fill="none" stroke="#5FD39A" stroke-width="2"/><circle cx="14" cy="14" r="5" fill="#5FD39A"/></svg>')
+            ui.html('<span class="eco-brand">Eco-RETINA <span style="color:#8FA39A;font-weight:500">Cloud</span></span>')
+        with ui.row().classes('items-center gap-1 no-wrap'):
+            ui.button(icon='undo', on_click=apply_undo).props('flat round color=grey-4').tooltip('Undo')
+            ui.button(icon='redo', on_click=apply_redo).props('flat round color=grey-4').tooltip('Redo')
+            ui.button(icon='download', on_click=export_full_session_json).props('flat round color=grey-4').tooltip('Export session (.json)')
+
             with ui.dialog() as restore_dialog, ui.card().classes('bg-slate-900 border border-slate-700 text-white p-4 rounded-2xl'):
-                ui.label('Restore Session Backup (.json)').classes('text-base font-bold text-emerald-400 mb-2')
+                ui.label('Restore Session Backup (.json)').classes('eco-title mb-2')
                 ui.upload(label='Select Backup File', on_upload=lambda e: (restore_dialog.close(), import_session_json_from_event(e))).classes('w-full rounded-xl')
                 ui.button('Cancel', on_click=restore_dialog.close).classes('mt-2 self-end rounded-xl bg-slate-800')
 
-            ui.button('📂 Restore', on_click=restore_dialog.open).props('flat color=white').classes('hover:bg-slate-800 rounded-xl text-xs')
-            
-            ui.button('🤖 AI Copilot', on_click=lambda: right_drawer.toggle()).classes('bg-gradient-to-r from-blue-600 to-indigo-600 rounded-xl font-bold shadow-lg shadow-blue-500/20')
-    
-    
-    with ui.left_drawer(value=False).classes('bg-slate-900/90 backdrop-blur-md p-4 text-white rounded-r-3xl border-r border-slate-800') as left_drawer:
-        ui.label('Navigation').classes('text-sm uppercase tracking-wider font-bold p-2 text-slate-400 border-b border-slate-800 w-full mb-4')
-        ui.button('Main Workspace', on_click=lambda: main_tabs.set_value('workspace')).classes('w-full justify-start rounded-xl mb-2 py-3 bg-slate-800/50 hover:bg-slate-800')
-        ui.button('Activity Log', on_click=lambda: main_tabs.set_value('logs')).classes('w-full justify-start rounded-xl mb-2 py-3 bg-slate-800/50 hover:bg-slate-800')
-        ui.label('User Manual').classes('text-sm uppercase tracking-wider font-bold p-2 text-slate-400 border-b border-slate-800 w-full mt-4 mb-2')
-        for _idx, (_title, _) in enumerate(MANUAL_CHAPTERS):
-            ui.button(f"{_idx + 1}. {_title}", on_click=lambda _i=_idx: show_manual_chapter(_i, open_tab=True)) \
-                .props('flat no-caps align=left color=white').classes('w-full justify-start rounded-xl text-sm text-slate-300 hover:bg-slate-800 py-1')
+            ui.button(icon='upload_file', on_click=restore_dialog.open).props('flat round color=grey-4').tooltip('Restore session')
+            ui.button('AI Copilot', icon='smart_toy', on_click=lambda: right_drawer.toggle()) \
+                .props('unelevated no-caps color=primary text-color=black').classes('ml-2 rounded-lg')
+
+
+    NAV_ITEMS = [
+        ('Workspace', [('t_data', 'Data', 'table_chart'), ('t_algo', 'Models', 'tune'),
+                       ('t_compare', 'Compare', 'leaderboard'), ('t_predict', 'Predict', 'online_prediction')]),
+        ('Tools', [('logs', 'Activity log', 'receipt_long'), ('tutorial', 'User manual', 'menu_book')]),
+    ]
+    nav_buttons = {}
+
+    def nav_go(key):
+        if key in ('logs', 'tutorial'):
+            main_tabs.set_value(key)
+        else:
+            main_tabs.set_value('workspace')
+            step_panels.set_value(key)
+            if key == 't_predict':
+                sync_predict_runs()
+
+    def refresh_nav(_=None):
+        active = main_tabs.value if main_tabs.value != 'workspace' else step_panels.value
+        for key, btn in nav_buttons.items():
+            if key == active:
+                btn.classes(add='eco-nav-active')
+            else:
+                btn.classes(remove='eco-nav-active')
+
+    with ui.left_drawer(value=True, bordered=True).props('width=240').classes('bg-slate-950 px-3 py-2 text-slate-200 flex flex-col') as left_drawer:
+        for section, items in NAV_ITEMS:
+            ui.label(section).classes('eco-nav-section')
+            for key, label, icon in items:
+                nav_buttons[key] = ui.button(label, icon=icon, color=None, on_click=lambda k=key: nav_go(k)) \
+                    .props('flat no-caps align=left').classes('w-full eco-nav')
+        with ui.expansion('Manual chapters', icon='list').props('dense').classes('w-full text-sm text-slate-400 mt-1'):
+            for _idx, (_title, _) in enumerate(MANUAL_CHAPTERS):
+                ui.button(f"{_idx + 1}. {_title}", color=None, on_click=lambda _i=_idx: show_manual_chapter(_i, open_tab=True)) \
+                    .props('flat no-caps align=left dense').classes('w-full text-xs text-slate-300')
+
+        ui.space()
+        with ui.column().classes('gap-1 px-2 pt-4 pb-2 border-t border-slate-800 w-full'):
+            ui.label('Authors').classes('eco-nav-section p-0')
+            ui.link('Maxime Elek', 'mailto:maxime.elek@gmail.com').classes('text-xs text-slate-300 hover:text-emerald-400')
+            ui.link('Jules Bernadac', 'mailto:jules.bernadac@gmail.com').classes('text-xs text-slate-300 hover:text-emerald-400')
+            ui.label('Original Eco-RETINA').classes('eco-nav-section p-0 pt-2')
+            ui.label('Teodosio Pérez-Amaral · Javier Capilla').classes('text-xs text-slate-300')
 
     with ui.right_drawer(value=False).classes('bg-slate-900/90 backdrop-blur-md p-4 text-white rounded-l-3xl border-l border-slate-800') as right_drawer:
-        ui.label('AI Assistant').classes('text-lg font-black text-emerald-400 mb-2')
+        ui.label('AI Copilot').classes('eco-title mb-2')
         provider_ui = ui.select(["Google Gemini", "OpenAI (ChatGPT)", "Groq", "Claude (Anthropic)"], value="Google Gemini").classes('w-full rounded-xl')
         key_ui = ui.input(placeholder='API Key', password=True).classes('w-full rounded-xl')
         
@@ -2147,7 +2222,7 @@ def main_page():
             if changed:
                 state.log("AI Copilot modified the dataset: " + " ".join(r for r in report if r.startswith('✔')))
                 sync_all_comboboxes()
-                report.append("(Use ↩ Undo to revert.)")
+                report.append("(Use Undo, top bar, to revert.)")
             return clean, report
 
         def run_ai_task(msg, ui_element):
@@ -2156,7 +2231,7 @@ def main_page():
     with ui.tab_panels(ui.tabs(), value='workspace').classes('w-full bg-transparent px-4') as main_tabs:
         
         with ui.tab_panel('workspace'):
-            with ui.tabs().classes('w-full bg-slate-900/40 p-2 rounded-2xl border border-slate-800/60 text-white') as step_tabs:
+            with ui.tabs().classes('hidden') as step_tabs:  # navigation via le menu latéral
                 t1 = ui.tab('t_data', label='1. Data & Pre-Processing').classes('rounded-xl')
                 t2 = ui.tab('t_algo', label='2. Algorithms & Params').classes('rounded-xl')
                 t3 = ui.tab('t_compare', label='3. Compare Results').classes('rounded-xl')
@@ -2168,7 +2243,7 @@ def main_page():
                 with ui.tab_panel('t_data'):
                     with ui.row().classes('w-full gap-6'):
                         with ui.card().classes('w-full md:w-[48%] bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
-                            ui.label('Dataset Import & Sample Strategy').classes('text-md uppercase tracking-wider font-bold text-emerald-400 mb-2')
+                            ui.label('Dataset Import & Sample Strategy').classes('eco-title mb-2')
                             
                             ui.upload(label='Dataset import', on_upload=import_main_dataset_from_event).classes('w-full rounded-2xl')
                             
@@ -2184,7 +2259,7 @@ def main_page():
                             ui.button('Visualize Dataset & Statistics', on_click=view_main_data).classes('bg-blue-600/90 w-full mt-6 rounded-xl py-2 font-bold')
 
                         with ui.card().classes('w-full md:w-[48%] bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
-                            ui.label('Advanced Outlier Management').classes('text-md uppercase tracking-wider font-bold text-emerald-400 mb-2')
+                            ui.label('Advanced Outlier Management').classes('eco-title mb-2')
                             
                             with ui.expansion('Outlier Filtering Options', icon='analytics').classes('w-full bg-slate-950/50 border border-slate-800 rounded-xl mb-3'):
                                 state.outlier_select = ui.select([], label='Select Numeric Variable', on_change=on_outlier_variable_select).classes('w-full')
@@ -2204,7 +2279,7 @@ def main_page():
                 # STEP 2 : ALGORITHMS
                 with ui.tab_panel('t_algo'):
                     with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
-                        ui.label('Algorithm Configuration').classes('text-md uppercase tracking-wider font-bold text-emerald-400 mb-4')
+                        ui.label('Algorithm Configuration').classes('eco-title mb-4')
                         
                         with ui.row().classes('w-full gap-4 items-center'):
                             state.algo_choice = ui.select(
@@ -2238,14 +2313,14 @@ def main_page():
                         
                         with ui.row().classes('w-full items-center bg-slate-950/40 p-4 rounded-xl border border-slate-800/60 gap-4 mt-2'):
                             state.btn_run = ui.button(
-                                '► Run Model Pipeline', 
+                                'Run model pipeline', icon='play_arrow',
                                 on_click=lambda: trigger_pipeline_execution()
                             ).classes('bg-emerald-600 hover:bg-emerald-700 text-white font-black text-md px-6 py-2 rounded-xl shadow-lg shadow-emerald-500/10 transition-all')
                             
                             state.algo_status_lbl = ui.label('System Ready. Waiting for execution...').classes('text-sm text-slate-400 font-mono flex-grow italic')
                             
                             state.btn_stop = ui.button(
-                                'Stop', 
+                                'Stop', icon='stop', color='negative',
                                 on_click=request_stop
                             ).classes('bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white rounded-xl font-bold px-4 transition-all')
                             
@@ -2254,8 +2329,17 @@ def main_page():
                 # STEP 3 : COMPARE
                 
                 with ui.tab_panel('t_compare'):
+                    state.kpi = {}
+                    with ui.element('div').classes('w-full grid gap-4 mb-4').style('grid-template-columns: repeat(auto-fit, minmax(200px, 1fr))'):
+                        for _key, _label in [('r2', 'Best R² (test)'), ('mape', 'Lowest MAPE (test)'),
+                                             ('co2', 'Total emissions'), ('mem', 'Runs in memory')]:
+                            with ui.card().classes('bg-slate-900 border border-slate-800 rounded-xl p-5 gap-1 shadow-none'):
+                                ui.label(_label).classes('text-xs text-slate-400')
+                                _v = ui.label('–').classes('eco-kpi-value')
+                                _s = ui.label('no run yet').classes('text-xs text-slate-400')
+                                state.kpi[_key] = (_v, _s)
                     with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
-                        ui.label('Global Comparative Benchmark').classes('text-md uppercase tracking-wider font-bold text-emerald-400 mb-1')
+                        ui.label('Global Comparative Benchmark').classes('eco-title mb-1')
 
                         state.compare_table_ui = ui.table(
                             columns=[
@@ -2299,16 +2383,16 @@ def main_page():
                         state.compare_table_ui.on('open_report', on_open_report)
 
                         with ui.row().classes('w-full justify-between mt-6'):
-                            ui.button('Clear Table', on_click=clear_all_runs).classes('bg-red-600/80 rounded-xl')
+                            ui.button('Clear Table', icon='delete_sweep', color='negative', on_click=clear_all_runs).props('outline').classes('rounded-xl')
                             with ui.row().classes('gap-2'):
                                 ui.button('Export All Residuals (CSV)', icon='download', on_click=export_all_residuals).classes('bg-indigo-600 rounded-xl font-bold')
                                 ui.button('Export Comparison CSV', on_click=export_comparison_matrix).classes('bg-emerald-600 rounded-xl font-bold')
                                 # STEP 4 : PREDICT
                 with ui.tab_panel('t_predict'):
                     with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
-                        ui.label('Prediction on New Dataset').classes('text-md uppercase tracking-wider font-bold text-emerald-400 mb-4')
+                        ui.label('Prediction on New Dataset').classes('eco-title mb-4')
 
-                        with ui.expansion('📖 How to Use the Predict Engine & Format Requirements', icon='help_outline').classes('w-full bg-slate-950/50 border border-slate-800 rounded-xl mb-4 text-slate-300'):
+                        with ui.expansion('How to use the predict engine & format requirements', icon='help_outline').classes('w-full bg-slate-950/50 border border-slate-800 rounded-xl mb-4 text-slate-300'):
                             ui.markdown('''
 1. **Upload Target Data**: The new CSV dataset must contain the same raw explanatory column names ($X$) that were used during model training. Missing values will automatically be filled with zeroes.
 2. **Select Saved Model**: Choose an active run from the dropdown list.
@@ -2329,29 +2413,29 @@ def main_page():
 
                         with ui.row().classes('w-full justify-between items-center mt-6 border-t border-slate-800 pt-4'):
                             with ui.row().classes('gap-3'):
-                                ui.button('Run Prediction', on_click=execute_inference_process).classes('bg-gradient-to-r from-emerald-500 to-teal-500 rounded-xl font-bold')
+                                ui.button('Run Prediction', icon='play_arrow', on_click=execute_inference_process).classes('bg-emerald-600 rounded-xl font-bold')
                                 ui.button('Visualize Results', on_click=view_predict_data).classes('bg-blue-600 rounded-xl')
                             ui.button('Export Prediction to CSV', on_click=export_predicted_csv).classes('bg-indigo-600 rounded-xl')
 
         # LOGS & DOCS
         with ui.tab_panel('logs'):
             with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl'):
-                ui.label('System Activity Log').classes('text-lg font-bold text-emerald-400 mb-4')
+                ui.label('System Activity Log').classes('eco-title mb-4')
                 state.logs_area = ui.html().classes('font-mono text-xs bg-black p-4 rounded-xl w-full h-96 overflow-y-scroll text-green-400 border border-slate-800')
                 state.logs_area.content = "<br>".join(state.logs)
 
         with ui.tab_panel('tutorial'):
             with ui.card().classes('w-full bg-slate-900/60 border border-slate-800 p-6 rounded-2xl shadow-xl text-white'):
                 with ui.row().classes('w-full items-center justify-between gap-4 pb-3 border-b border-slate-800'):
-                    ui.label('📚 Eco-RETINA Cloud – User Manual').classes('text-xl font-bold text-emerald-400')
+                    ui.label('Eco-RETINA Cloud – User Manual').classes('eco-title text-xl')
                     state.manual_select = ui.select(
                         {i: f"{i + 1}. {t}" for i, (t, _) in enumerate(MANUAL_CHAPTERS)},
                         value=0, label='Chapter', on_change=lambda e: show_manual_chapter(e.value)
                     ).classes('w-72 rounded-xl')
                 state.manual_view = ui.column().classes('w-full manual-content mt-2')
                 with ui.row().classes('w-full justify-between mt-4 pt-3 border-t border-slate-800'):
-                    state.manual_prev_btn = ui.button('◀ Previous', on_click=lambda: show_manual_chapter(state.manual_idx - 1)).props('flat color=white').classes('rounded-xl')
-                    state.manual_next_btn = ui.button('Next ▶', on_click=lambda: show_manual_chapter(state.manual_idx + 1)).props('flat color=white').classes('rounded-xl')
+                    state.manual_prev_btn = ui.button('Previous', icon='chevron_left', on_click=lambda: show_manual_chapter(state.manual_idx - 1)).props('flat no-caps color=white').classes('rounded-xl')
+                    state.manual_next_btn = ui.button('Next', on_click=lambda: show_manual_chapter(state.manual_idx + 1)).props('flat no-caps color=white icon-right=chevron_right').classes('rounded-xl')
             show_manual_chapter(0)
 
     # Restauration automatique de session si disponible
@@ -2372,6 +2456,10 @@ def main_page():
             }])
 
     refresh_algo_param_view()
+    main_tabs.on_value_change(refresh_nav)
+    step_panels.on_value_change(refresh_nav)
+    refresh_nav()
+    refresh_kpis()
     
     def animate_moving_star():
         if not state.compare_table_ui.rows:

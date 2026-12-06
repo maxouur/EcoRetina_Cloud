@@ -4,12 +4,12 @@
 
 ### Quick start (5 minutes)
 
-1. **Tab 1 – Data & Pre-Processing**: upload a CSV file and choose the train/test ratio.
-2. **Tab 2 – Algorithms & Params**: choose an algorithm, the target variable (Y) and the explanatory variables (X), then click **► Run Model Pipeline**.
-3. **Tab 3 – Compare Results**: every run is added to the benchmark table. Click **View Report** to open the full statistical report.
-4. **Tab 4 – Predict (New Data)**: apply a trained model to a new dataset and export the predictions.
+1. **Data**: upload a CSV file and choose the train/test ratio.
+2. **Models**: choose an algorithm, the target variable (Y) and the explanatory variables (X), then click **Run model pipeline**.
+3. **Compare**: every run is added to the benchmark table. Click **View Report** to open the full statistical report.
+4. **Predict**: apply a trained model to a new dataset and export the predictions.
 
-Repeat step 2 with other algorithms or settings: all runs of the session are compared side by side in Tab 3.
+Repeat step 2 with other algorithms or settings: all runs of the session are compared side by side in **Compare**.
 
 ### What to know about the cloud version
 
@@ -19,22 +19,24 @@ Repeat step 2 with other algorithms or settings: all runs of the session are com
 
 ## Top Bar & Navigation
 
-### Navigation menu (≡)
+### Navigation menu (left)
 
-The **≡** icon in the upper-left corner opens the navigation panel:
+The menu on the left gives access to every section. The **menu** icon (three lines, upper-left corner) hides or shows it; on a small screen it opens over the page.
 
-- **Main Workspace** – the four operational tabs.
-- **Activity Log** – a timestamped trace of every action (imports, filters, runs, AI connections).
-- **User Manual** – this manual. Click any chapter to open it.
+- **Workspace** – **Data**, **Models**, **Compare** and **Predict**, the four steps of the analysis.
+- **Tools** – **Activity log** (a timestamped trace of every action: imports, filters, runs, AI connections) and **User manual** (this manual). **Manual chapters** lists the chapters: click one to open it.
+- At the bottom: the authors of Eco-RETINA Cloud and of the original Eco-RETINA.
 
 ### Header buttons
 
-- **↩ Undo / ↪ Redo** – revert or restore the last modifications of the dataset (outlier filters, actions performed by the AI Copilot). The last **3** states are kept.
-- **💾 Export Session** – downloads a `.json` file with the benchmark table and the metrics of every run.
-- **📂 Restore** – reloads a session file. Only the benchmark table is restored: models are not saved in the file, so **View Report** and **Predict** are not available for restored runs.
-- **🤖 AI Copilot** – opens the AI assistant panel on the right (see *AI Copilot*).
+The icons on the right of the top bar show their name when hovered.
 
-## Tab 1 – Data & Pre-Processing
+- **Undo / Redo** (curved arrows) – revert or restore the last modifications of the dataset (outlier filters, actions performed by the AI Copilot). The last **3** states are kept.
+- **Export session** (download arrow) – downloads a `.json` file with the benchmark table and the metrics of every run.
+- **Restore session** (file with an arrow) – reloads a session file. Only the benchmark table is restored: models are not saved in the file, so **View Report** and **Predict** are not available for restored runs.
+- **AI Copilot** (green button) – opens the AI assistant panel on the right (see *AI Copilot*).
+
+## Data & Pre-Processing
 
 ### 1. Dataset import
 
@@ -52,7 +54,7 @@ The **≡** icon in the upper-left corner opens the navigation panel:
 
 - **Train/Test Split** – the **Train Ratio** slider (50% to 100%, default 80%) sets the share of observations used for estimation. The remaining observations form the test sample used for out-of-sample evaluation. The split is random but reproducible (fixed seed).
 - At **100%**, the test sample is the training sample itself: all metrics are in-sample.
-- **K-Fold Cross Validation** – set the **Number of Folds (K)** (default 5). The data are split into K folds; the model is estimated K times, each time leaving one fold out and predicting it. The *Test* metrics then become **cross-validated metrics** computed on these out-of-fold predictions, which use every observation once as test data. The final model (coefficients, report, predictions in Tab 4) is estimated on the full sample. Cross-validation multiplies the computation time by about K+1: avoid it with EcoRETINA on large datasets.
+- **K-Fold Cross Validation** – set the **Number of Folds (K)** (default 5). The data are split into K folds; the model is estimated K times, each time leaving one fold out and predicting it. The *Test* metrics then become **cross-validated metrics** computed on these out-of-fold predictions, which use every observation once as test data. The final model (coefficients, report, predictions in **Predict**) is estimated on the full sample. Cross-validation multiplies the computation time by about K+1: avoid it with EcoRETINA on large datasets.
 
 ### 3. Visualize Dataset & Statistics
 
@@ -70,9 +72,9 @@ Opens a window with three tabs:
    - **Winsorize** – values below the lower bound are set to the lower bound, values above the upper bound to the upper bound. The sample size *N* is unchanged.
    - **Truncate** – rows outside the bounds are deleted. *N* decreases.
 
-Every filter can be reverted with **↩ Undo**.
+Every filter can be reverted with **Undo**.
 
-## Tab 2 – Algorithms & Parameters
+## Models: Algorithms & Parameters
 
 ### 1. Choose the model and the target
 
@@ -90,7 +92,7 @@ For **EcoRETINA**, the two lists play different roles: power and non-linear tran
 
 ### 3. Run
 
-Click **► Run Model Pipeline**. The status line shows the progress; when the run is finished it is named `Run_HHMMSS` (time of execution) and added to the benchmark table of Tab 3.
+Click **Run model pipeline**. The status line shows the progress; when the run is finished it is named `Run_HHMMSS` (time of execution) and added to the benchmark table of **Compare**.
 
 **Stop** abandons the run in progress: the interface is released immediately and the results are discarded. Long steps (cross-validation folds, bootstrap of penalized models) are interrupted at once; a single model estimation already started finishes in the background without affecting your session.
 
@@ -140,7 +142,11 @@ Click **► Run Model Pipeline**. The status line shows the progress; when the r
 
 **Neural Network (multi-layer perceptron)** – Hidden Layers (`100, 50` = two layers of 100 and 50 neurons), Activation (relu, tanh, logistic, identity), Solver (adam, sgd, lbfgs), Alpha (L2 penalty, 0.0001), Learning Rate (0.001), Max Iterations (200).
 
-## Tab 3 – Compare Results
+## Compare Results
+
+### Summary tiles
+
+Four tiles above the table summarise the session: the **best R² (test)** and the **lowest MAPE (test)** with the run that reached them, the **total emissions** of all runs, and the number of **runs in memory** (at most 5).
 
 ### Benchmark table
 
@@ -208,7 +214,7 @@ Below the charts, the table of parameters (or importances) can be browsed page b
 
 ### Residuals Export
 
-**Download Residuals (CSV)** (in the report) saves the residuals of the run in a file named `Residuals_<RunID>_<Model>_<Target>.csv`. **Export All Residuals (CSV)** (Tab 3) saves all runs of the session in a single file with the same columns:
+**Download Residuals (CSV)** (in the report) saves the residuals of the run in a file named `Residuals_<RunID>_<Model>_<Target>.csv`. **Export All Residuals (CSV)** (**Compare**) saves all runs of the session in a single file with the same columns:
 
 | Column | Content |
 |---|---|
@@ -234,7 +240,7 @@ Typical uses: plot residuals against an explanatory variable or over time, detec
 
 **Reading a benchmark**: prefer the model with the best **test** metrics; compare train and test results to detect overfitting; at similar accuracy, prefer the simpler, more interpretable and less carbon-intensive model.
 
-## Tab 4 – Predict (New Data)
+## Predict (New Data)
 
 1. **Load New Dataset** – upload a CSV file containing the **same explanatory columns** (same names) as those used to train the model. Missing values are replaced by 0 (with a warning). For EcoRETINA, a warning is also shown when a variable contains zeros that did not exist in the training data, since negative powers can then produce unreliable predictions.
 2. **Select Trained Model** – choose a run. The list is refreshed when you open the tab; **Apply Model** refreshes it manually.
@@ -250,7 +256,7 @@ The AI Copilot is an assistant acting as an econometrician and a guide to the wo
 
 ### Connection
 
-1. Click **🤖 AI Copilot** (top right).
+1. Click **AI Copilot** (top right).
 2. Choose a provider and paste your API key:
 
 | Provider | Model used | Where to get a key |
@@ -270,7 +276,7 @@ The key is kept only in the memory of your session and is sent only to the chose
 - Get help with the workbench ("how do I compare two models?").
 - Discuss the specification: choice of variables, transformations, regularization, interpretation of coefficients and elasticities.
 
-- **Modify the dataset**: ask explicitly, for example "drop the column ID", "remove the rows with missing values" or "encode the column city into dummies". The Copilot performs the action and reports it under its answer (✔ executed, or ⚠ not executed with the reason). Encoding creates k − 1 dummies, the first category being the reference; it is limited to 50 categories. Every action can be reverted with **↩ Undo**.
+- **Modify the dataset**: ask explicitly, for example "drop the column ID", "remove the rows with missing values" or "encode the column city into dummies". The Copilot performs the action and reports it under its answer (✔ executed, or ⚠ not executed with the reason). Encoding creates k − 1 dummies, the first category being the reference; it is limited to 50 categories. Every action can be reverted with **Undo**.
 
 With each question, the Copilot receives the **list of columns** of your dataset (names and types) and the **metrics of the last run** — never the data values themselves.
 
